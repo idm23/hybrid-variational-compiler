@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hybrid-variational-compiler"
+version = "0.1.0"
+description = "Compile differentiable hybrid ODEs into variational kernels (STM, sensitivities, events and jumps) for fast-numerical-integration"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ian Mackey" }]
+requires-python = ">=3.11"
+keywords = ["code-generation", "automatic-differentiation", "state-transition-matrix", "sensitivity-analysis", "hybrid-systems", "ode", "sympy"]
+classifiers = [
+    "Development Status :: 1 - Planning",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Software Development :: Code Generators",
+]
+dependencies = [
+    "numpy>=2.0",
+    "sympy>=1.12",
+]
+
+[project.urls]
+Homepage = "https://github.com/idm23/hybrid-variational-compiler"
+Repository = "https://github.com/idm23/hybrid-variational-compiler"
+Issues = "https://github.com/idm23/hybrid-variational-compiler/issues"
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
