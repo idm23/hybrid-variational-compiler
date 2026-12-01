@@ -15,10 +15,11 @@ directly as a graph. The compiler turns it into C kernels that
 
 compiled once and cached.
 
-> **Status: planning.** The package installs; nothing is implemented yet. The
-> first code comes out of
-> [auto-optimal-control](https://github.com/idm23/auto-optimal-control), whose
-> tape and generic code generation move here.
+> **Status: pre-alpha.** The graph is in place: recording from SymPy or
+> Python, forward and reverse mode, substitution, external functions,
+> evaluation, and C emission. Systems, kernels and the build into FNI come
+> next, from [auto-optimal-control](https://github.com/idm23/auto-optimal-control),
+> whose tape and generic code generation this grew out of.
 
 ## Why a graph, not SymPy
 
@@ -36,6 +37,61 @@ The graph is the interface; SymPy is one way to build it. A step can also be
 an opaque function with a derivative rule (an ephemeris interpolant, a table
 lookup, a user's C function and its Jacobian, a small network), so data and
 learned models sit in the same kernels as the closed-form physics.
+
+## The graph
+
+```python
+import sympy as sp
+import hybrid_variational_compiler as hvc
+
+g = hvc.Graph()
+x, y = g.vars("x y")
+f = hvc.sin(x * y) + x ** 2 / y              # or g.from_sympy(sympy_expression)
+dfdx = g.diff(f.id, "x")                     # forward mode: a step on the same graph
+grad = g.gradient(f.id, ["x", "y"])          # reverse mode: one pass for every input
+g.evaluate([f.id, dfdx, *grad], {"x": 0.3, "y": 1.7})
+```
+
+- **Recording.** `Graph.from_sympy` records a SymPy expression with each
+  distinct subexpression once. `Node` operators and `hvc.sin`, `hvc.sqrt`,
+  `hvc.where`, ... build the same steps from Python, so a recursion can be
+  written as a loop. Equal steps merge and constants fold.
+- **Derivatives.** `diff` and `jvp` (forward), `vjp` and `gradient`
+  (reverse), and `jacobian`, which takes whichever mode needs fewer passes and
+  skips entries that are zero by structure. Derivatives are steps, so they
+  differentiate again.
+- **`select`.** `where(c, a, b)` is `a` where `c >= 0`. `Abs`, `Min`, `Max`,
+  `Piecewise`, `sign` and `Heaviside` record through it.
+- **Externs.** `Extern(name, arity, py, partials, c_source)` is a function the
+  graph calls without seeing into, such as an interpolant, with its partials
+  as more steps.
+- **Substitution.** `substitute(outputs, {input: step})` composes, for example
+  a control law into a Hamiltonian's derivatives.
+- **SymPy out.** `Graph.outlined` stands a step in a SymPy expression as one
+  function (`Outlined`) that SymPy can substitute into and differentiate;
+  `to_sympy` writes a small step out.
+- **C.** `cgen.function` prints a graph as a C99 function, cut into helpers
+  when it is long.
+
+### The costate equations as reverse passes
+
+`benchmarks/costates.py` builds the state-costate system of a minimum-time
+low-thrust transfer (Gauss's equations, zonal harmonics up to `J_degree`, 14
+states and costates) and its Jacobian. `H_u = B^T lambda` and `H_x` are each
+one `vjp`, the thrust law is substituted after, and the Jacobian is taken on
+the graph. Against SymPy's `diff` and `cse`, which auto-optimal-control uses
+today:
+
+| zonal degree | graph: build | graph: operations | SymPy: build | SymPy: operations |
+|---|---|---|---|---|
+| 1 (two-body) | 5 ms | 2,992 | 5.2 s | 8,216 |
+| 2 | 12 ms | 7,844 | not run | |
+| 4 | 21 ms | 15,239 | not run | |
+| 6 | 30 ms | 23,399 | not run | |
+
+The two agree to 3e-16 on two-body. The graph's C for degree 6 (1 MB)
+compiles at `-O3` in about 3 s. On the same transfer, auto-optimal-control's
+code generation currently spends 84 s, 64 s of it in `diff`, before compiling.
 
 ## Goals
 

@@ -32,6 +32,8 @@ Issues = "https://github.com/idm23/hybrid-variational-compiler/issues"
 
 [dependency-groups]
 dev = ["pytest>=8.0"]
+# benchmarks/: orbital dynamics to compile (analytical-astro-prop).
+bench = ["analytical-astro-prop>=0.1.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

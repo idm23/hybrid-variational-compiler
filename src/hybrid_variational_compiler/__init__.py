@@ -6,8 +6,22 @@ SymPy or built directly as a graph, and is compiled to C kernels for ``f``,
 its Jacobians, the state transition matrix, parameter sensitivities, event
 values and gradients, and the STM's jumps at events, which
 ``fast_numerical_integration`` integrates.
+
+- :mod:`~hybrid_variational_compiler.graph`: programs as graphs of shared
+  steps, and their derivatives in forward and reverse mode.
+- :mod:`~hybrid_variational_compiler.symbolic`: SymPy in and out of a graph.
+- :mod:`~hybrid_variational_compiler.cgen`: graphs as C99.
 """
 
 from importlib.metadata import version as _version
 
+from hybrid_variational_compiler.graph import (Extern, Graph, Node, Unsupported, acos, asin,
+                                               atan, atan2, cos, cosh, exp, log, maximum,
+                                               minimum, sin, sinh, sqrt, tan, tanh, where)
+from hybrid_variational_compiler.symbolic import Outlined
+
 __version__ = _version("hybrid-variational-compiler")
+
+__all__ = ["Extern", "Graph", "Node", "Outlined", "Unsupported", "acos", "asin", "atan",
+           "atan2", "cos", "cosh", "exp", "log", "maximum", "minimum", "sin", "sinh", "sqrt",
+           "tan", "tanh", "where"]

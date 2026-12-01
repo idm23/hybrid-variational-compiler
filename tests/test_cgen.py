@@ -1,0 +1,85 @@
+"""Generated C, compiled with the system compiler and called through ctypes, against the
+graph's own evaluation."""
+
+import ctypes
+import math
+import shutil
+import subprocess
+
+import numpy as np
+import pytest
+
+import hybrid_variational_compiler as hvc
+from hybrid_variational_compiler import Extern, Graph, cgen
+
+CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+pytestmark = pytest.mark.skipif(CC is None, reason="no C compiler")
+
+HYPOT3 = Extern(
+    "hypot3", 3, lambda a, b, c: np.sqrt(a * a + b * b + c * c),
+    lambda g, args: [g.div(a, g.call(HYPOT3, args)) for a in args],
+    c_source="static double hypot3(double a, double b, double c) "
+             "{ return sqrt(a * a + b * b + c * c); }")
+
+
+def compile_function(tmp_path, source, name="f"):
+    c = tmp_path / f"{name}.c"
+    so = tmp_path / f"{name}.so"
+    c.write_text("#include <math.h>\n\n" + source)
+    subprocess.run([CC, "-O1", "-shared", "-fPIC", "-o", str(so), str(c), "-lm"], check=True)
+    fn = getattr(ctypes.CDLL(str(so)), name)
+    fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    fn.restype = ctypes.c_int
+
+    def call(x, n_out):
+        xa = np.ascontiguousarray(x, dtype=float)
+        out = np.zeros(n_out)
+        rc = fn(xa.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
+        assert rc == 0
+        return out
+    return call
+
+
+def a_program():
+    g = Graph()
+    x = g.vars("a b c")
+    a, b, c = x
+    outs = [
+        hvc.sin(a) * hvc.cos(b) + hvc.tan(c), hvc.exp(a * b) / (1 + c ** 2) - hvc.log(b),
+        hvc.sqrt(b) + b ** 2.5 + b ** 0.3, hvc.asin(a / 3) + hvc.acos(c / 2) + hvc.atan(b),
+        hvc.sinh(a) * hvc.cosh(c) + hvc.tanh(b), hvc.atan2(b, a - 2), abs(c) - abs(a),
+        hvc.where(a - b, a * a, b), hvc.minimum(a, c) + hvc.maximum(b, c),
+        HYPOT3(a, b, c) * a, g.constant(-2.5) * a,
+    ]
+    outs += [g.node(i) for i in g.gradient(outs[-2].id, ["a", "b", "c"])]
+    return g, [o.id for o in outs]
+
+
+@pytest.mark.parametrize("chunk", [cgen.CHUNK, 3])
+def test_c_matches_the_graph(tmp_path, chunk):
+    g, outs = a_program()
+    names = {"a": "x[0]", "b": "x[1]", "c": "x[2]"}
+    params = [("const double*", "x"), ("double*", "out")]
+    source = "\n\n".join(cgen.extern_sources(g, outs) + [cgen.function(
+        g, "f", params, names, [(f"out[{k}]", s) for k, s in enumerate(outs)], chunk=chunk)])
+    if chunk == 3:
+        assert "static void f_h_0(" in source
+    f = compile_function(tmp_path, source)
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        p = rng.uniform([-1, 0.2, -1], [1, 2, 1])
+        want = np.array(g.evaluate(outs, dict(zip("abc", p))), dtype=float)
+        assert f(p, len(outs)) == pytest.approx(want, rel=1e-13, abs=1e-14)
+
+
+def test_literals():
+    assert cgen.literal(1.5) == "1.5"
+    assert cgen.literal(-2.0) == "(-2.0)"
+    assert cgen.literal(math.inf) == "HUGE_VAL" and cgen.literal(-math.inf) == "(-HUGE_VAL)"
+    assert cgen.literal(math.nan) == "NAN"
+
+
+def test_extern_sources_are_emitted_once():
+    g, outs = a_program()
+    assert cgen.extern_sources(g, outs) == [HYPOT3.c_source]
