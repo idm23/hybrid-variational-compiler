@@ -7,6 +7,20 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "analytical-astro-prop"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "sympy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8d/b0/d591bb7f4f4be901c31ae499dc05414b50e06d07ece3ed4795c3cf70e098/analytical_astro_prop-0.1.0.tar.gz", hash = "sha256:4bb4e071ad24ca89d8a74c6d9b1cf63803bde222ec80436c97b8bd0bd25ef213", size = 12278, upload-time = "2026-11-30T20:54:09.309Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/99/a2/491db13683038cc6b47f11a90a67bdf3e0f2482119c4240bae97a965fd3c/analytical_astro_prop-0.1.0-py3-none-any.whl", hash = "sha256:59f9204a9a85ceec02024de945ce797a484c6bfaaa2586b04679b60d868718fa", size = 10512, upload-time = "2026-11-30T20:54:08.361Z" },
+]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -26,6 +40,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+bench = [
+    { name = "analytical-astro-prop" },
+]
 dev = [
     { name = "pytest" },
 ]
@@ -37,6 +54,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+bench = [{ name = "analytical-astro-prop", specifier = ">=0.1.0" }]
 dev = [{ name = "pytest", specifier = ">=8.0" }]
 
 [[package]]
