@@ -20,8 +20,13 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Mathematics",
     "Topic :: Software Development :: Code Generators",
 ]
+# Cython and setuptools compile the generated kernels at runtime (with the system C
+# compiler), against fast-numerical-integration's C API.
 dependencies = [
+    "cython>=3.0",
+    "fast-numerical-integration>=0.5.0",
     "numpy>=2.0",
+    "setuptools>=77",
     "sympy>=1.12",
 ]
 
@@ -31,12 +36,15 @@ Repository = "https://github.com/idm23/hybrid-variational-compiler"
 Issues = "https://github.com/idm23/hybrid-variational-compiler/issues"
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "scipy>=1.13"]
 # benchmarks/: orbital dynamics to compile (analytical-astro-prop).
 bench = ["analytical-astro-prop>=0.1.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+hybrid_variational_compiler = ["wrapper_template.pyx"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

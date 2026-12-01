@@ -11,6 +11,11 @@ values and gradients, and the STM's jumps at events, which
   steps, and their derivatives in forward and reverse mode.
 - :mod:`~hybrid_variational_compiler.symbolic`: SymPy in and out of a graph.
 - :mod:`~hybrid_variational_compiler.cgen`: graphs as C99.
+- :mod:`~hybrid_variational_compiler.system`: hybrid systems (rates, mode flags,
+  events with guards, resets and mode rules) and the saltation jump.
+- :mod:`~hybrid_variational_compiler.kernels`: a system's kernels as C.
+- :mod:`~hybrid_variational_compiler.build`: compiled, cached and integrated by
+  fast-numerical-integration.
 """
 
 from importlib.metadata import version as _version
@@ -19,9 +24,10 @@ from hybrid_variational_compiler.graph import (Extern, Graph, Node, Unsupported,
                                                atan, atan2, cos, cosh, exp, log, maximum,
                                                minimum, sin, sinh, sqrt, tan, tanh, where)
 from hybrid_variational_compiler.symbolic import Outlined
+from hybrid_variational_compiler.system import Event, System
 
 __version__ = _version("hybrid-variational-compiler")
 
-__all__ = ["Extern", "Graph", "Node", "Outlined", "Unsupported", "acos", "asin", "atan",
+__all__ = ["Event", "Extern", "Graph", "Node", "Outlined", "System", "Unsupported", "acos", "asin", "atan",
            "atan2", "cos", "cosh", "exp", "log", "maximum", "minimum", "sin", "sinh", "sqrt",
            "tan", "tanh", "where"]

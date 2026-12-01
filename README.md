@@ -15,11 +15,12 @@ directly as a graph. The compiler turns it into C kernels that
 
 compiled once and cached.
 
-> **Status: pre-alpha.** The graph is in place: recording from SymPy or
-> Python, forward and reverse mode, substitution, external functions,
-> evaluation, and C emission. Systems, kernels and the build into FNI come
-> next, from [auto-optimal-control](https://github.com/idm23/auto-optimal-control),
-> whose tape and generic code generation this grew out of.
+> **Status: pre-alpha.** The graph (recording from SymPy or Python, forward
+> and reverse mode, substitution, external functions, C) and compiled hybrid
+> systems (kernels, the STM and parameter sensitivities through resets and
+> mode switches, integrated by FNI) are in place.
+> [auto-optimal-control](https://github.com/idm23/auto-optimal-control), whose
+> tape and code generation this grew out of, moves onto it next.
 
 ## Why a graph, not SymPy
 
@@ -90,8 +91,38 @@ today:
 | 6 | 30 ms | 23,399 | not run | |
 
 The two agree to 3e-16 on two-body. The graph's C for degree 6 (1 MB)
-compiles at `-O3` in about 3 s. On the same transfer, auto-optimal-control's
+compiles at `-O3` in about 3 s. With `--propagate`, the J2 system compiles
+with its Cython wrapper in 2.7 s and integrates 10 time units in 0.1 ms, or
+in 1.4 ms with the 14 x 14 STM. On the same transfer, auto-optimal-control's
 code generation currently spends 84 s, 64 s of it in `diff`, before compiling.
+
+## Systems
+
+```python
+import sympy as sp
+from hybrid_variational_compiler import Event, System
+
+t, h, v, g, e = sp.symbols("t h v g e", real=True)
+ball = System.from_sympy(t, [h, v], [v, -g], params=[g, e],
+                         events=[Event(h, reset=[h, -e * v])])
+k = ball.compile()                            # C kernels + Cython, cached
+r = k.propagate(0.0, [1.0, 0.0], 2.0, [9.81, 0.8], stm=True, sensitivities=True)
+r["x"], r["Phi"], r["Psi"], r["event_t"]      # state, dx/dx0, dx/dp, impact times
+```
+
+A `System` has states, parameters, mode flags (inputs that are 0 or 1) and
+rates. An `Event` fires where its guard crosses zero. It can jump the state by
+a reset map, set a mode flag by the direction of the crossing, and end the
+integration. `compile()` generates C for the rates, `df/dx`, `df/dp`, `df/dt`,
+`vjp`, `jvp`, the guards and their gradients, and the resets and their
+Jacobians. It then integrates everything with FNI in one GIL-free hybrid
+integration. With `stm` or `sensitivities`, `Phi` and `Psi` are integrated
+along, over only the entries `Phi` can hold when that is less than half of it,
+and jump by the saltation matrix at each event:
+
+    Phi+ = R_x Phi- + c (g_x Phi-) / gdot,   c = F+ - R_x F- - R_t,   gdot = g_t + g_x F-
+
+`k.Dynamics(params, mode)` is an FNI `OdeSystem` for FNI's own `solve_ivp`.
 
 ## Goals
 
