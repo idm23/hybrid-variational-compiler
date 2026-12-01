@@ -30,7 +30,7 @@ import numpy as np
 import sympy as sp
 from analytical_astro_prop import Gravity, equinoctial
 
-from hybrid_variational_compiler import Graph, cgen
+from hybrid_variational_compiler import Graph, System, cgen
 
 ELEMENTS = ("p", "f", "g", "h", "k", "L")
 
@@ -81,8 +81,8 @@ def by_graph(x, lam, u, f):
     J = g.jacobian(F, z)
     A = [e for row in J for e in row]
     t_jacobian = time.perf_counter() - t0 - t_system
-    return g, F + A, {"system": t_system, "jacobian": t_jacobian, "ops": g.count(F + A),
-                      "ops_F": g.count(F)}
+    return g, F, F + A, {"system": t_system, "jacobian": t_jacobian, "ops": g.count(F + A),
+                         "ops_F": g.count(F)}
 
 
 def compile_c(g, outs, names):
@@ -108,13 +108,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--degree", type=int, default=2, help="highest zonal harmonic (1: two-body)")
     ap.add_argument("--sympy", action="store_true", help="also time the SymPy route")
+    ap.add_argument("--propagate", action="store_true",
+                    help="compile the system and time a propagation with its STM")
     args = ap.parse_args()
 
     x, lam, u, params, f = transfer(args.degree)
     z = [*x, *lam]
     print(f"zonal degree {args.degree}: {len(z)} states and costates, {len(params)} parameters")
 
-    g, outs, gs = by_graph(x, lam, u, f)
+    g, F, outs, gs = by_graph(x, lam, u, f)
     print(f"graph:  system {1e3 * gs['system']:.0f} ms, Jacobian {1e3 * gs['jacobian']:.0f} ms; "
           f"{gs['ops_F']} operations for F, {gs['ops']} for F and dF/dz")
     names = {s.name: f"z[{i}]" for i, s in enumerate(z)}
@@ -132,6 +134,23 @@ def main():
         point.update({"T_max": 0.01, "c": 0.4})
         point.update({s.name: 1e-3 * rng.normal() for s in params[2:]})
         points.append(point)
+
+    if args.propagate:
+        system = System(g, [s.name for s in z], F, params=[s.name for s in params],
+                        name=f"transfer_j{args.degree}")
+        t0 = time.perf_counter()
+        k = system.compile()
+        print(f"compiled kernels (or loaded them from the cache) in {time.perf_counter() - t0:.1f} s")
+        point = points[0]
+        z0 = [point[s.name] for s in z]
+        pv = [point[s.name] for s in params]
+        for stm in (False, True):
+            k.propagate(0.0, z0, 0.1, pv, stm=stm)                   # warm up
+            t0 = time.perf_counter()
+            r = k.propagate(0.0, z0, 10.0, pv, stm=stm, rtol=1e-10, atol=1e-12)
+            dt = time.perf_counter() - t0
+            print(f"propagate 10 time units{' with the 14 x 14 STM' if stm else ''}: "
+                  f"{1e3 * dt:.1f} ms, {r['nfev']} evaluations, status {r['status']}")
 
     if args.sympy:
         exprs, ss = by_sympy(x, lam, u, f)

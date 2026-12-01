@@ -82,7 +82,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --upgrade pip
-          "$RUNNER_TEMP/venv/bin/python" -m pip install "$(ls dist/*.whl)" pytest
+          "$RUNNER_TEMP/venv/bin/python" -m pip install "$(ls dist/*.whl)" pytest scipy
       - name: Run the tests against the installed package
         run: |
           # Remove the sources so only the installed wheel can be imported.
