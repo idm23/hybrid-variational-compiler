@@ -11,6 +11,7 @@ from libc.string cimport memcpy
 from fast_numerical_integration.integrators cimport (
     OdeSystem, fni_event, fni_hybrid_options, fni_integrate_hybrid, fni_options,
     fni_options_init, fni_reset_fn, fni_stats, FNI_DOP853, FNI_OK, FNI_RESET_CONTINUE, FNI_RESET_STOP,
+    FNI_EVENTS_ENDPOINTS, FNI_EVENTS_INTERIOR,
     FNI_RK23, FNI_RK45)
 
 cdef extern from "{{header}}" nogil:
@@ -286,7 +287,8 @@ cdef int _reset_fn(Py_ssize_t event, double t, double* y, Py_ssize_t n, void* ct
 def propagate(double t0, x0, double t1, params=None, mode=None, *, stm=False,
               sensitivities=False, method="DOP853", double rtol=1e-10, double atol=1e-12,
               stm_rtol=None, stm_atol=None, Py_ssize_t max_events=10000, first_step=None,
-              max_step=None):
+              max_step=None, event_detection="endpoints", Py_ssize_t n_interior=4,
+              step_to_event=False):
     """Integrate from ``(t0, x0)`` towards ``t1`` in one GIL-free FNI hybrid integration.
 
     Events reset the state, set mode flags and, with ``stm`` or ``sensitivities``,
@@ -299,6 +301,13 @@ def propagate(double t0, x0, double t1, params=None, mode=None, *, stm=False,
     in order), ``status`` (0 finished, 1 ended by a terminal event, -1 failed,
     -2 too many events, -3 Zeno, -10 a jump undefined at a tangential
     crossing) and ``nfev``.
+
+    ``event_detection="interior"`` also looks for guard crossings at ``n_interior``
+    points inside each step (pairs of crossings within one step). With
+    ``step_to_event`` an event is reached by stepping to it from the start of its
+    step, not on the step's interpolant, and the state crosses to just past the
+    guard's zero: for guards where the rates are continuous but not smooth (a kink),
+    whose interpolant would carry the step's error from past it.
     """
     cdef int meth = _METHODS[method]
     cdef bint with_p = bool(sensitivities) and NP > 0
@@ -350,6 +359,11 @@ def propagate(double t0, x0, double t1, params=None, mode=None, *, stm=False,
         opt.first_step = first_step
     if max_step is not None:
         opt.max_step = max_step
+    if event_detection not in ("endpoints", "interior") or n_interior < 1:
+        raise ValueError("event_detection is 'endpoints' or 'interior', n_interior >= 1")
+    opt.event_detection = FNI_EVENTS_INTERIOR if event_detection == "interior" else FNI_EVENTS_ENDPOINTS
+    opt.n_interior = n_interior
+    opt.step_to_event = bool(step_to_event)
     cdef fni_hybrid_options hopt
     hopt.max_resets = max_events
     hopt.min_dwell = 0.0

@@ -122,6 +122,14 @@ and jump by the saltation matrix at each event:
 
     Phi+ = R_x Phi- + c (g_x Phi-) / gdot,   c = F+ - R_x F- - R_t,   gdot = g_t + g_x F-
 
+An event with neither a reset nor a flag marks a point the integration
+should restart at, such as a kink where the rates are continuous but not smooth
+(a table's node, a shadow's edge). With `step_to_event=True` the event is
+reached by stepping to it from the start of the step that crossed it, so `x`
+and `Phi` carry no error from the far side of the kink.
+`event_detection="interior"` (with `n_interior`) also looks for a pair of
+crossings inside one step. Both are off by default.
+
 `k.Dynamics(params, mode)` is an FNI `OdeSystem` for FNI's own `solve_ivp`.
 
 ## Goals
