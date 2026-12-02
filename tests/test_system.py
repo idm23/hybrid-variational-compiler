@@ -174,3 +174,41 @@ def test_builds_are_cached(cache):
     k = pendulum().compile(cache_dir=cache)
     assert time.perf_counter() - start < 1.0
     assert k.path.exists()
+
+
+def kink():
+    """x' = 1 below 1 and x above: continuous rates with a kink at x = 1, marked by a
+    guard. From 0, x = t to t = 1, then exp(t - 1)."""
+    x = sp.Symbol("x", real=True)
+    return System.from_sympy(t, [x], [1 + sp.Max(0, x - 1)], events=[Event(x - 1, name="kink")],
+                             name="kink")
+
+
+def test_step_to_event_crosses_a_kink_at_the_tolerance(cache):
+    """On the step's interpolant the STM carries the step's error from past the kink
+    (the Jacobian jumps there); stepped to the event, it is at the tolerance:
+    dx(3)/dx0 = exp(3 - (1 - x0)) = x(3)."""
+    k = kink().compile(cache_dir=cache)
+    errors = {}
+    for step_to in (False, True):
+        r = k.propagate(0.0, [0.0], 3.0, stm=True, method="DOP853", rtol=1e-9, atol=1e-11,
+                        step_to_event=step_to)
+        assert r["status"] == 0 and len(r["event_t"]) == 1
+        assert r["x"][0] == pytest.approx(np.exp(2.0), rel=1e-9)
+        errors[step_to] = abs(r["Phi"][0, 0] / np.exp(2.0) - 1)
+        if step_to:
+            assert r["event_t"][0] == pytest.approx(1.0, abs=1e-12)
+    assert errors[True] < 1e-9 and errors[True] < errors[False] / 10
+
+
+def test_interior_detection_finds_a_crossing_pair(cache):
+    """The pendulum's angle dips through the marker and back within long steps; with
+    interior detection both crossings are found, as SciPy finds them at small steps."""
+    k = pendulum().compile(cache_dir=cache)
+    p = [0.0, 1.0, 0.0]
+    x0 = [0.0, np.sqrt(2 * (1 - np.cos(0.52)))]          # peaks at 0.52, just past the guard
+    plain = k.propagate(0.0, x0, 4.0, p, max_step=10.0)
+    inner = k.propagate(0.0, x0, 4.0, p, max_step=10.0, event_detection="interior", n_interior=16)
+    assert len(inner["event_t"]) == 2 >= len(plain["event_t"])
+    with pytest.raises(ValueError):
+        k.propagate(0.0, x0, 1.0, p, event_detection="midpoints")
