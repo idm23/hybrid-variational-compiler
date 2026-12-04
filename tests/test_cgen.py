@@ -83,3 +83,19 @@ def test_literals():
 def test_extern_sources_are_emitted_once():
     g, outs = a_program()
     assert cgen.extern_sources(g, outs) == [HYPOT3.c_source]
+
+
+def test_shared_c_is_emitted_once_before_the_externs(tmp_path):
+    """Two externs on one table: the table once, first; and the C computes."""
+    table = "static const double scale_table[2] = {2.0, 3.0};"
+    scaled = [Extern(f"scaled{i}", 1, lambda x, i=i: (2.0, 3.0)[i] * x, lambda g, args: [g.const(1.0)],
+                     c_source=f"static double scaled{i}(double x) {{ return scale_table[{i}] * x; }}",
+                     c_shared=table) for i in range(2)]
+    g = Graph()
+    x = g.input("x")
+    out = g.add(g.call(scaled[0], [x]), g.call(scaled[1], [x]))
+    sources = cgen.extern_sources(g, [out])
+    assert sources[0] == table and len(sources) == 3 and sources.count(table) == 1
+    params = [("const double*", "x"), ("double*", "out")]
+    source = "\n\n".join(sources + [cgen.function(g, "f", params, {"x": "x[0]"}, [("out[0]", out)])])
+    assert compile_function(tmp_path, source)([1.5], 1) == pytest.approx([7.5])

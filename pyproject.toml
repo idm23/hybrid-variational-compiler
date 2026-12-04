@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hybrid-variational-compiler"
-version = "0.3.0"
+version = "0.3.1"
 description = "Compile differentiable hybrid ODEs into variational kernels (STM, sensitivities, events and jumps) for fast-numerical-integration"
 readme = "README.md"
 license = "MIT"

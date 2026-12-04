@@ -123,12 +123,16 @@ def function(graph, name, params, names, outputs, *, chunk=CHUNK, returns="int",
 
 
 def extern_sources(graph, outputs):
-    """The C definitions of the externs ``outputs`` call, each once, in a stable order."""
-    seen, out = set(), []
+    """The C definitions of the externs ``outputs`` call, each once, in a stable order:
+    the C they share first (each text once), then their own."""
+    seen, shared, own = set(), [], []
     for k in graph.reachable(outputs):
         step = graph.steps[k]
         if step[0] == "call" and step[1].name not in seen:
             seen.add(step[1].name)
+            text = (step[1].c_shared or "").strip()
+            if text and text not in shared:
+                shared.append(text)
             if step[1].c_source:
-                out.append(step[1].c_source.strip())
-    return out
+                own.append(step[1].c_source.strip())
+    return shared + own
