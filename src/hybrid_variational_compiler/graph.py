@@ -20,6 +20,15 @@ through :class:`Node`'s operators and the functions of this module (``sin``,
 does not see into, such as an interpolant, with its partial derivatives given
 as more steps.
 
+A *quadrature* (:meth:`Graph.quadrature`) is ``sum_k w_k * body`` with an input of the
+body bound to fixed nodes ``x_k``: an average over an angle, say. The body's steps that
+depend on the bound input are evaluated once per node (in C, in one loop for all the
+quadratures over the same nodes); the quadrature depends on the body's other inputs,
+and its derivatives are quadratures of the body's derivatives, in forward and reverse
+mode. Nodes that move with other inputs are written into the body
+(``x = a + (b - a) s`` over fixed nodes ``s``), and the chain rule then differentiates
+the limits too.
+
 ``select(c, a, b)`` is ``a`` where ``c >= 0`` and ``b`` elsewhere. ``abs``,
 ``Min``, ``Max``, ``Piecewise``, ``Heaviside`` and ``sign`` are recorded through
 it, and its derivative is the derivative of the branch taken, which is right
@@ -90,7 +99,24 @@ def operands(step):
         return ()
     if op == "call":
         return step[2:]
+    if op == "quad":
+        return (step[4],)
     return step[1:]
+
+
+def periodic_nodes(n, period=2 * math.pi):
+    """``(nodes, weights)`` of the trapezoidal rule for the mean over one period: ``n``
+    equally spaced nodes, weights ``1/n``. For a smooth periodic function its error
+    falls faster than any power of ``n``."""
+    return [period * k / n for k in range(n)], [1.0 / n] * n
+
+
+def gauss_legendre(n, a=0.0, b=1.0):
+    """``(nodes, weights)`` of the ``n``-point Gauss-Legendre rule for the integral over
+    ``[a, b]``: exact for polynomials of degree ``2n - 1``."""
+    x, w = np.polynomial.legendre.leggauss(n)
+    half = (b - a) / 2
+    return list(a + half * (x + 1)), list(half * w)
 
 
 class Graph:
@@ -106,6 +132,7 @@ class Graph:
         self._sympy = {}         # SymPy node -> id
         self._grad = {}          # input id -> {step id -> id of its derivative}
         self._partials = {}      # call step id -> its partials' ids
+        self._bound = 0          # bits of the inputs that quadratures bind
         self._outlined_class = None
         self.zero = self.const(0.0)
         self.one = self.const(1.0)
@@ -326,6 +353,26 @@ class Graph:
             raise ValueError(f"{fn.name} takes {fn.arity} arguments, not {len(args)}")
         return self._record(("call", fn, *args), self._dep(*args))
 
+    def quadrature(self, body, var, nodes, weights):
+        """``sum_k weights[k] * body`` with the input ``var`` at ``nodes[k]``.
+
+        ``var`` is bound by the quadrature: the step depends on the body's other
+        inputs only. Bind an input to quadratures only (never use it as a free
+        input elsewhere); quadratures may nest, over different inputs.
+        """
+        nodes = tuple(float(x) for x in nodes)
+        weights = tuple(float(w) for w in weights)
+        if not nodes or len(nodes) != len(weights):
+            raise ValueError("a quadrature needs as many weights as nodes, and at least one")
+        return self._quad(int(body), self.input(var), nodes, weights)
+
+    def _quad(self, body, v, nodes, weights):
+        bit = self._bit[v]
+        self._bound |= bit
+        if not self._depends[body] & bit:
+            return self.mul(self.const(math.fsum(weights)), body)
+        return self._record(("quad", v, nodes, weights, body), self._depends[body] & ~bit)
+
     # ------------------------------------------------------------------ Python front end
 
     def var(self, name):
@@ -399,6 +446,8 @@ class Graph:
                 if d[arg] != self.zero:
                     out = self.add(out, self.mul(partial, d[arg]))
             return out
+        if op == "quad":
+            return self._quad(d[step[4]], *step[1:4])
         a = step[1]
         if op == "add":
             return self.add(d[a], d[step[2]])
@@ -461,6 +510,8 @@ class Graph:
         op = step[0]
         if op == "call":
             return [(arg, self.mul(a, p)) for arg, p in zip(step[2:], self._partials_of(k))]
+        if op == "quad":
+            return self._quad_pullback(k, a)
         x = step[1]
         if op == "add":
             return [(x, a), (step[2], a)]
@@ -515,6 +566,28 @@ class Graph:
         if op == "abs":
             return [(x, self.select(x, a, self.neg(a)))]
         raise Unsupported(op)
+
+    def _quad_pullback(self, k, a):
+        """A quadrature's cotangent pulled back through its body, node by node: the shares
+        of the steps outside the body (which do not depend on the bound input) are
+        quadratures of what reaches them."""
+        _, v, nodes, weights, body = self.steps[k]
+        bit = self._bit[v]
+        inside = {body: a}
+        outside = {}
+        for j in reversed([j for j in self.reachable([body]) if self._depends[j] & bit]):
+            c = inside.get(j)
+            if c is None or c == self.zero:
+                continue
+            for arg, share in self._pullback(j, c):
+                if share == self.zero or not self._depends[arg]:
+                    continue
+                if self._depends[arg] & bit:
+                    if self.steps[arg][0] != "input":          # not the bound input itself
+                        inside[arg] = self.add(inside[arg], share) if arg in inside else share
+                else:
+                    outside[arg] = self.add(outside[arg], share) if arg in outside else share
+        return [(arg, self._quad(share, v, nodes, weights)) for arg, share in outside.items()]
 
     def diff(self, i, name):
         """The step of ``d(step i)/d(input name)``, recorded on this graph.
@@ -651,6 +724,8 @@ class Graph:
         bits = 0
         for i in mapping:
             bits |= self._bit[i]
+        if bits & self._bound:
+            raise ValueError("an input bound by a quadrature cannot be substituted")
         new = dict(mapping)
 
         def get(i):
@@ -663,6 +738,8 @@ class Graph:
             op = step[0]
             if op == "call":
                 new[k] = self.call(step[1], [get(a) for a in step[2:]])
+            elif op == "quad":
+                new[k] = self._quad(get(step[4]), *step[1:4])
             elif op == "select":
                 new[k] = self.select(get(step[1]), get(step[2]), get(step[3]))
             elif op in ("add", "sub", "mul", "div", "pow", "atan2"):
@@ -676,7 +753,14 @@ class Graph:
     def evaluate(self, outputs, values):
         """The values of ``outputs``, with ``values`` mapping input names to numbers or
         NumPy arrays (which broadcast, so one call evaluates many points)."""
-        v = {}
+        return self._evaluate(outputs, values, {})
+
+    def _evaluate(self, outputs, values, known):
+        v = dict(known)
+        unbound = 0                 # bound inputs without a value: their steps wait
+        for name, i in self.inputs.items():
+            if self._bit[i] & self._bound and name not in values:
+                unbound |= self._bit[i]
 
         def get(i):
             step = self.steps[i]
@@ -688,9 +772,18 @@ class Graph:
 
         with np.errstate(all="ignore"):
             for k in self.reachable(outputs):
+                if k in v or self._depends[k] & unbound:
+                    continue
                 step = self.steps[k]
                 op = step[0]
-                if op == "select":
+                if op == "quad":
+                    _, var, nodes, weights, body = step
+                    name = self.steps[var][1]
+                    total = 0.0
+                    for x, w in zip(nodes, weights):
+                        total = total + w * self._evaluate([body], {**values, name: x}, v)[0]
+                    v[k] = total
+                elif op == "select":
                     v[k] = np.where(get(step[1]) >= 0.0, get(step[2]), get(step[3]))
                 elif op == "call":
                     v[k] = step[1].py(*[get(a) for a in step[2:]])
@@ -829,6 +922,13 @@ def _graph_of(*xs):
         if isinstance(x, Node):
             return x.graph
     return None
+
+
+def quadrature(body, var, nodes, weights):
+    """``sum_k weights[k] * body`` with the input ``var`` at ``nodes[k]``, for a
+    :class:`Node` (see :meth:`Graph.quadrature`)."""
+    g = body.graph
+    return Node(g, g.quadrature(body.id, var, nodes, weights))
 
 
 def atan2(y, x):
