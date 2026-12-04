@@ -224,6 +224,13 @@ def written_out(graph, i, symbols=None):
         if op == "call":
             memo[k] = sp.Function(step[1].name)(*[get(a) for a in step[2:]])
             continue
+        if op == "quad":
+            _, var, nodes, weights, body = step
+            x = get(var)
+            expr = get(body)
+            memo[k] = sp.Add(*[sp.Float(w) * expr.xreplace({x: sp.Float(n)})
+                               for n, w in zip(nodes, weights)])
+            continue
         args = [get(a) for a in step[1:]]
         if op == "add":
             memo[k] = args[0] + args[1]

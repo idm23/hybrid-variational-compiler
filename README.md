@@ -66,6 +66,13 @@ g.evaluate([f.id, dfdx, *grad], {"x": 0.3, "y": 1.7})
 - **Externs.** `Extern(name, arity, py, partials, c_source)` is a function the
   graph calls without seeing into, such as an interpolant, with its partials
   as more steps.
+- **Quadratures.** `quadrature(body, var, nodes, weights)` is
+  `sum_k w_k * body` with the input `var` bound to fixed nodes: an average over an
+  orbit's angle (`periodic_nodes`), or an integral between limits that move with
+  other inputs (`gauss_legendre` nodes `s`, `x = a + (b - a) s`, so the chain rule
+  differentiates the limits). Its derivatives are quadratures of the body's, in
+  either mode, and nest. In C it is a loop over the nodes, one for all the
+  quadratures over the same nodes.
 - **Substitution.** `substitute(outputs, {input: step})` composes, for example
   a control law into a Hamiltonian's derivatives.
 - **SymPy out.** `Graph.outlined` stands a step in a SymPy expression as one
