@@ -59,15 +59,18 @@ class Extern:
     argument, recorded on ``graph``; they may call other externs. ``c_source`` is
     C text defining ``double name(double, ...)``, emitted once into any C that
     uses it; leave it ``None`` for a function C already has (``hypot``, say) or
-    that is linked in.
+    that is linked in. ``c_shared`` is C text that several externs need (tables and
+    helpers they all call): emitted once into any C that uses one of them, before the
+    externs' own definitions, however many share it.
     """
 
-    def __init__(self, name, arity, py, partials, c_source=None):
+    def __init__(self, name, arity, py, partials, c_source=None, c_shared=None):
         self.name = name
         self.arity = arity
         self.py = py
         self.partials = partials
         self.c_source = c_source
+        self.c_shared = c_shared
 
     def __repr__(self):
         return f"<Extern {self.name}/{self.arity}>"
