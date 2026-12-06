@@ -193,3 +193,8 @@ cd hybrid-variational-compiler
 uv sync
 uv run pytest
 ```
+
+CI also runs `uv run ruff check .` and `uv run pyright` (with `uv sync --group bench`,
+so the benchmarks' imports resolve). Every function is annotated (never with `Any`),
+messages go through `logging` rather than `print`, and neither tool's suppression
+comments are used.
