@@ -36,7 +36,7 @@ Repository = "https://github.com/idm23/hybrid-variational-compiler"
 Issues = "https://github.com/idm23/hybrid-variational-compiler/issues"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "scipy>=1.13"]
+dev = ["pyright>=1.1.390", "pytest>=8.0", "ruff>=0.9", "scipy>=1.13"]
 # benchmarks/: orbital dynamics to compile (analytical-astro-prop).
 bench = ["analytical-astro-prop>=0.1.0"]
 
@@ -49,3 +49,31 @@ hybrid_variational_compiler = ["wrapper_template.pyx"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--import-mode=importlib"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # import sorting
+    "N",       # pep8 naming
+    "UP",      # pyupgrade
+    "B",       # bugbear
+    "C4",      # comprehensions
+    "DTZ",     # naive datetimes
+    "T20",     # print: use logging
+    "SIM",     # simplifiable constructs
+    "PTH",     # pathlib over os.path
+    "RUF",     # ruff's own checks
+    "ANN",     # every function annotated, never with Any
+]
+
+[tool.pyright]
+include = ["src", "tests", "benchmarks"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+# A suppression comment must not silence the checker: fix the code instead.
+enableTypeIgnoreComments = false

@@ -29,14 +29,20 @@ Arrays are row-major. Inputs are named in C as ``t``, ``x[i]``, ``p[j]`` and
 """
 
 import re
+from collections.abc import Sequence
+
+import numpy as np
+import numpy.typing as npt
 
 from hybrid_variational_compiler import cgen
+from hybrid_variational_compiler.cgen import Param
+from hybrid_variational_compiler.graph import Graph
+from hybrid_variational_compiler.system import System
 
-_TX = [("double", "t"), ("const double*", "x"), ("const double*", "p"),
-       ("const double*", "mode")]
+_TX: list[Param] = [("double", "t"), ("const double*", "x"), ("const double*", "p"), ("const double*", "mode")]
 
 
-def c_identifier(name):
+def c_identifier(name: str | None) -> str:
     """A C identifier derived from ``name``."""
     ident = re.sub(r"\W", "_", name or "system")
     if not ident or ident[0].isdigit():
@@ -44,7 +50,7 @@ def c_identifier(name):
     return ident
 
 
-def _scratch(graph, stem, n):
+def _scratch(graph: Graph, stem: str, n: int) -> list[str]:
     """``n`` fresh inputs named ``stem<i>`` that the system does not use."""
     names = [f"__{stem}{i}" for i in range(n)]
     taken = set(graph.inputs)
@@ -54,75 +60,82 @@ def _scratch(graph, stem, n):
     return names
 
 
-def generate(system, ident):
+def _flat(matrix: Sequence[Sequence[int]]) -> list[int]:
+    return [s for row in matrix for s in row]
+
+
+def _assigned(lhs: str, values: Sequence[int]) -> list[tuple[str, int]]:
+    return [(f"{lhs}[{i}]", s) for i, s in enumerate(values)]
+
+
+def _table(name: str, values: Sequence[int]) -> str:
+    return f"static const int {name}[{max(len(values), 1)}] = {{{', '.join(map(str, values or [0]))}}};"
+
+
+def generate(system: System, ident: str) -> tuple[str, str, str, dict[str, int]]:
     """``(prefix, header, source, macros)``: the kernels of ``system`` as C."""
     g = system.graph
-    P = f"hvc_{ident}_"
-    NX, NP, NM, NE = (len(system.states), len(system.params), len(system.modes),
-                      len(system.events))
-    NX1, NP1, NM1, NE1 = (max(v, 1) for v in (NX, NP, NM, NE))
+    prefix = f"hvc_{ident}_"
+    n_x, n_p, n_m, n_e = len(system.states), len(system.params), len(system.modes), len(system.events)
 
     names = {system.time: "t"}
     names.update({s: f"x[{i}]" for i, s in enumerate(system.states)})
     names.update({s: f"p[{j}]" for j, s in enumerate(system.params)})
     names.update({s: f"mode[{k}]" for k, s in enumerate(system.modes)})
-    w_names, v_names = _scratch(g, "w", NX), _scratch(g, "v", NX)
+    w_names, v_names = _scratch(g, "w", n_x), _scratch(g, "v", n_x)
     names.update({s: f"w[{i}]" for i, s in enumerate(w_names)})
     names.update({s: f"v[{i}]" for i, s in enumerate(v_names)})
 
-    F = system.rates
-    A = g.jacobian(F, system.states)
-    B = g.jacobian(F, system.params) if NP else [[] for _ in F]
-    Ft = [g.diff(r, system.time) for r in F]
+    rates = system.rates
+    jac_x = g.jacobian(rates, system.states)
+    jac_p = g.jacobian(rates, system.params) if n_p else [[] for _ in rates]
+    rates_t = [g.diff(r, system.time) for r in rates]
     w = [g.input(s) for s in w_names]
-    wAB = g.vjp(F, w, system.states + system.params)
-    Av = g.jvp(F, {s: g.input(v) for s, v in zip(system.states, v_names)})
-    G = [e.guard for e in system.events]
-    Gx = g.jacobian(G, system.states) if NE else []
-    Gp = g.jacobian(G, system.params) if NE and NP else [[] for _ in G]
-    Gt = [g.diff(e, system.time) for e in G]
+    w_jac = g.vjp(rates, w, system.states + system.params)
+    jac_v = g.jvp(rates, {s: g.input(v) for s, v in zip(system.states, v_names, strict=True)})
+    guards = system.guards()
+    guards_x = g.jacobian(guards, system.states) if n_e else []
+    guards_p = g.jacobian(guards, system.params) if n_e and n_p else [[] for _ in guards]
+    guards_t = [g.diff(e, system.time) for e in guards]
 
-    fns, outputs = [], []
+    fns: list[tuple[str, list[Param]]] = []
+    outputs: list[int] = []
 
-    def emit(name, params, outs):
+    def emit(name: str, params: list[Param], outs: Sequence[tuple[str, int]]) -> str:
         fns.append((name, params))
         outputs.extend(s for _, s in outs)
-        return cgen.function(g, P + name, params, names, outs)
+        return cgen.function(g, prefix + name, params, names, outs)
 
-    def arr(lhs, values):
-        return [(f"{lhs}[{i}]", s) for i, s in enumerate(values)]
-
-    flat = lambda M: [s for row in M for s in row]
     bodies = [
-        emit("rhs", _TX + [("double*", "dx")], arr("dx", F)),
-        emit("jac", _TX + [("double*", "A")], arr("A", flat(A))),
-        emit("dfdp", _TX + [("double*", "B")], arr("B", flat(B))),
-        emit("dfdt", _TX + [("double*", "Ft")], arr("Ft", Ft)),
-        emit("vjp", _TX + [("const double*", "w"), ("double*", "wA"), ("double*", "wB")],
-             arr("wA", wAB[:NX]) + arr("wB", wAB[NX:])),
-        emit("jvp", _TX + [("const double*", "v"), ("double*", "Av")], arr("Av", Av)),
-        emit("guards", _TX + [("double*", "g")], arr("g", G)),
-        emit("guard_grad", _TX + [("double*", "gt"), ("double*", "gx"), ("double*", "gp")],
-             arr("gt", Gt) + arr("gx", flat(Gx)) + arr("gp", flat(Gp))),
+        emit("rhs", [*_TX, ("double*", "dx")], _assigned("dx", rates)),
+        emit("jac", [*_TX, ("double*", "A")], _assigned("A", _flat(jac_x))),
+        emit("dfdp", [*_TX, ("double*", "B")], _assigned("B", _flat(jac_p))),
+        emit("dfdt", [*_TX, ("double*", "Ft")], _assigned("Ft", rates_t)),
+        emit("vjp", [*_TX, ("const double*", "w"), ("double*", "wA"), ("double*", "wB")],
+             _assigned("wA", w_jac[:n_x]) + _assigned("wB", w_jac[n_x:])),
+        emit("jvp", [*_TX, ("const double*", "v"), ("double*", "Av")], _assigned("Av", jac_v)),
+        emit("guards", [*_TX, ("double*", "g")], _assigned("g", guards)),
+        emit("guard_grad", [*_TX, ("double*", "gt"), ("double*", "gx"), ("double*", "gp")],
+             _assigned("gt", guards_t) + _assigned("gx", _flat(guards_x)) + _assigned("gp", _flat(guards_p))),
     ]
-    for k in range(NE):
-        R = system.resets(k)
-        Rx = g.jacobian(R, system.states)
-        Rp = g.jacobian(R, system.params) if NP else [[] for _ in R]
-        Rt = [g.diff(r, system.time) for r in R]
-        bodies.append(emit(f"guard_{k}", _TX + [("double*", "g")], [("g[0]", G[k])]))
-        bodies.append(emit(f"reset_{k}", _TX + [("double*", "xr")], arr("xr", R)))
-        bodies.append(emit(f"reset_jac_{k}", _TX + [("double*", "Rx"), ("double*", "Rt"),
-                                                   ("double*", "Rp")],
-                           arr("Rx", flat(Rx)) + arr("Rt", Rt) + arr("Rp", flat(Rp))))
+    for k in range(n_e):
+        reset = system.resets(k)
+        reset_x = g.jacobian(reset, system.states)
+        reset_p = g.jacobian(reset, system.params) if n_p else [[] for _ in reset]
+        reset_t = [g.diff(r, system.time) for r in reset]
+        bodies.append(emit(f"guard_{k}", [*_TX, ("double*", "g")], [("g[0]", guards[k])]))
+        bodies.append(emit(f"reset_{k}", [*_TX, ("double*", "xr")], _assigned("xr", reset)))
+        bodies.append(emit(f"reset_jac_{k}", [*_TX, ("double*", "Rx"), ("double*", "Rt"), ("double*", "Rp")],
+                           _assigned("Rx", _flat(reset_x)) + _assigned("Rt", reset_t)
+                           + _assigned("Rp", _flat(reset_p))))
 
     tx_args = "t, x, p, mode"
     sig_tx = ", ".join(f"{t} {n}" for t, n in _TX)
 
-    def dispatch(name, extra_params, extra_args):
-        cases = "\n".join(f"    case {k}: return {P}{name}_{k}({tx_args}{extra_args});"
-                          for k in range(NE))
-        sig = f"int {P}{name}(int k, {sig_tx}{extra_params})"
+    def dispatch(name: str, extra_params: str, extra_args: str) -> tuple[str, str]:
+        cases = "\n".join(f"    case {k}: return {prefix}{name}_{k}({tx_args}{extra_args});"
+                          for k in range(n_e))
+        sig = f"int {prefix}{name}(int k, {sig_tx}{extra_params})"
         return sig, f"{sig} {{\n    switch (k) {{\n{cases}\n    default: return 1;\n    }}\n}}"
 
     dispatchers = [dispatch("guard", ", double* g", ", g"),
@@ -132,37 +145,35 @@ def generate(system, ident):
     flags = [-1 if e.flag is None else e.flag for e in system.events]
     on_when = [e.on_when for e in system.events]
     terminal = [int(e.terminal) for e in system.events]
-    table = lambda name, values: (f"static const int {P}{name}[{max(len(values), 1)}] = "
-                                  f"{{{', '.join(map(str, values or [0]))}}};")
-    info_sig = f"int {P}event_info(int k, int* flag, int* on_when, int* terminal)"
-    info = "\n".join([table("ev_flag", flags), table("ev_on_when", on_when),
-                      table("ev_terminal", terminal), f"""{info_sig} {{
-    if (k < 0 || k >= {NE}) return 1;
-    *flag = {P}ev_flag[k];
-    *on_when = {P}ev_on_when[k];
-    *terminal = {P}ev_terminal[k];
+    info_sig = f"int {prefix}event_info(int k, int* flag, int* on_when, int* terminal)"
+    info = "\n".join([_table(f"{prefix}ev_flag", flags), _table(f"{prefix}ev_on_when", on_when),
+                      _table(f"{prefix}ev_terminal", terminal), f"""{info_sig} {{
+    if (k < 0 || k >= {n_e}) return 1;
+    *flag = {prefix}ev_flag[k];
+    *on_when = {prefix}ev_on_when[k];
+    *terminal = {prefix}ev_terminal[k];
     return 0;
 }}"""])
 
     depends, reach = system.stm_pattern()
-    NPHI, SPARSE, stm_source = _stm(P, NX, NP, NM, NE, depends, reach)
+    n_phi, sparse, stm_source = _stm(prefix, n_x, n_p, n_e, depends, reach)
 
-    macros = dict(NX=NX, NP=NP, NM=NM, NE=NE, NPHI=NPHI, SPARSE=SPARSE)
+    macros = {"NX": n_x, "NP": n_p, "NM": n_m, "NE": n_e, "NPHI": n_phi, "SPARSE": sparse}
     guard = f"HVC_{ident.upper()}_H"
     header = [f"/* Generated by hybrid-variational-compiler for system {system.name!r}. "
               "Do not edit. */", f"#ifndef {guard}", f"#define {guard}", ""]
-    header += [f"#define {P.upper()}{k} {v}" for k, v in macros.items()]
+    header += [f"#define {prefix.upper()}{k} {v}" for k, v in macros.items()]
     header.append("")
-    header += [f"int {P}{name}(" + ", ".join(f"{t} {n}" for t, n in params) + ");"
+    header += [f"int {prefix}{name}(" + ", ".join(f"{t} {n}" for t, n in params) + ");"
                for name, params in fns]
     header += [sig + ";" for sig, _ in dispatchers]
     header += [info_sig + ";"]
     header += [
-        f"int {P}stm_rhs(double t, const double* y, const double* p, const double* mode, "
+        f"int {prefix}stm_rhs(double t, const double* y, const double* p, const double* mode, "
         "int with_p, double* dy);",
-        f"int {P}stm_jump(int k, double t, const double* xm, const double* xp, const double* p, "
+        f"int {prefix}stm_jump(int k, double t, const double* xm, const double* xp, const double* p, "
         "const double* mm, const double* mp, double* s, int with_p);",
-        f"void {P}stm_indices(int* out);",
+        f"void {prefix}stm_indices(int* out);",
         "", f"#endif /* {guard} */", ""]
     source = "\n\n".join([
         f"/* Generated by hybrid-variational-compiler for system {system.name!r}. "
@@ -173,75 +184,76 @@ def generate(system, ident):
         info,
         stm_source,
     ]) + "\n"
-    return P, "\n".join(header), source, macros
+    return prefix, "\n".join(header), source, macros
 
 
-def _stm(P, NX, NP, NM, NE, depends, reach):
+def _stm(prefix: str, n_x: int, n_p: int, n_e: int, depends: npt.NDArray[np.bool_],
+         reach: npt.NDArray[np.bool_]) -> tuple[int, int, str]:
     """``(NPHI, SPARSE, C)``: the variational right-hand side and the saltation jump."""
-    NX1, NP1, NE1 = max(NX, 1), max(NP, 1), max(NE, 1)
-    NPHI = int(reach.sum())
-    sparse = NPHI <= NX * NX // 2              # else not worth an indirection per entry
+    n_x1, n_p1, n_e1 = max(n_x, 1), max(n_p, 1), max(n_e, 1)
+    n_phi = int(reach.sum())
+    sparse = n_phi <= n_x * n_x // 2              # else not worth an indirection per entry
     if not sparse:
-        NPHI = NX * NX
+        n_phi = n_x * n_x
     jump = f"""
-static int {P}jump(int k, double t, const double* xm, const double* xp, const double* p,
+static int {prefix}jump(int k, double t, const double* xm, const double* xp, const double* p,
                    const double* mm, const double* mp, double* Phi, double* Psi) {{
     /* Phi+ = R_x Phi- + c (g_x Phi-) / gdot,  Psi+ = R_x Psi- + R_p + c (g_x Psi- + g_p) / gdot,
        c = F+ - R_x F- - R_t,  gdot = g_t + g_x F-. */
     int rc = 1;
-    double* Fm = malloc(sizeof(double) * (5 * {NX1} + {NE1} * (1 + {NX1} + {NP1})
-                                          + {NX1} * {NX1} + {NX1} * {NP1} + {NX1} * {NX1}
-                                          + {NX1} * {NP1} + 2 * {NP1}));
+    double* Fm = malloc(sizeof(double) * (5 * {n_x1} + {n_e1} * (1 + {n_x1} + {n_p1})
+                                          + {n_x1} * {n_x1} + {n_x1} * {n_p1} + {n_x1} * {n_x1}
+                                          + {n_x1} * {n_p1} + 2 * {n_p1}));
     if (!Fm) return 3;
-    double* Fp = Fm + {NX1};
-    double* c = Fp + {NX1};
-    double* Rt = c + {NX1};
-    double* r = Rt + {NX1};
-    double* gt = r + {NX1};
-    double* gx = gt + {NE1};
-    double* gp = gx + {NE1} * {NX1};
-    double* Rx = gp + {NE1} * {NP1};
-    double* Rp = Rx + {NX1} * {NX1};
-    double* Phi0 = Rp + {NX1} * {NP1};
-    double* Psi0 = Phi0 + {NX1} * {NX1};
-    double* s = Psi0 + {NX1} * {NP1};
-    if ((rc = {P}rhs(t, xm, p, mm, Fm))) goto done;
-    if ((rc = {P}rhs(t, xp, p, mp, Fp))) goto done;
-    if ((rc = {P}guard_grad(t, xm, p, mm, gt, gx, gp))) goto done;
-    if ((rc = {P}reset_jac(k, t, xm, p, mm, Rx, Rt, Rp))) goto done;
-    const double* g = gx + k * {NX1};
+    double* Fp = Fm + {n_x1};
+    double* c = Fp + {n_x1};
+    double* Rt = c + {n_x1};
+    double* r = Rt + {n_x1};
+    double* gt = r + {n_x1};
+    double* gx = gt + {n_e1};
+    double* gp = gx + {n_e1} * {n_x1};
+    double* Rx = gp + {n_e1} * {n_p1};
+    double* Rp = Rx + {n_x1} * {n_x1};
+    double* Phi0 = Rp + {n_x1} * {n_p1};
+    double* Psi0 = Phi0 + {n_x1} * {n_x1};
+    double* s = Psi0 + {n_x1} * {n_p1};
+    if ((rc = {prefix}rhs(t, xm, p, mm, Fm))) goto done;
+    if ((rc = {prefix}rhs(t, xp, p, mp, Fp))) goto done;
+    if ((rc = {prefix}guard_grad(t, xm, p, mm, gt, gx, gp))) goto done;
+    if ((rc = {prefix}reset_jac(k, t, xm, p, mm, Rx, Rt, Rp))) goto done;
+    const double* g = gx + k * {n_x1};
     double gdot = gt[k];
-    for (int i = 0; i < {NX}; ++i) gdot += g[i] * Fm[i];
+    for (int i = 0; i < {n_x}; ++i) gdot += g[i] * Fm[i];
     if (gdot == 0.0) {{ rc = 2; goto done; }}     /* tangential crossing: no jump defined */
-    for (int i = 0; i < {NX}; ++i) {{
+    for (int i = 0; i < {n_x}; ++i) {{
         double v = Fp[i] - Rt[i];
-        for (int j = 0; j < {NX}; ++j) v -= Rx[i * {NX1} + j] * Fm[j];
+        for (int j = 0; j < {n_x}; ++j) v -= Rx[i * {n_x1} + j] * Fm[j];
         c[i] = v;
     }}
-    for (int i = 0; i < {NX} * {NX}; ++i) Phi0[i] = Phi[i];
-    for (int j = 0; j < {NX}; ++j) {{
+    for (int i = 0; i < {n_x} * {n_x}; ++i) Phi0[i] = Phi[i];
+    for (int j = 0; j < {n_x}; ++j) {{
         double v = 0.0;
-        for (int i = 0; i < {NX}; ++i) v += g[i] * Phi0[i * {NX} + j];
+        for (int i = 0; i < {n_x}; ++i) v += g[i] * Phi0[i * {n_x} + j];
         r[j] = v / gdot;
     }}
-    for (int i = 0; i < {NX}; ++i)
-        for (int j = 0; j < {NX}; ++j) {{
+    for (int i = 0; i < {n_x}; ++i)
+        for (int j = 0; j < {n_x}; ++j) {{
             double v = c[i] * r[j];
-            for (int m = 0; m < {NX}; ++m) v += Rx[i * {NX1} + m] * Phi0[m * {NX} + j];
-            Phi[i * {NX} + j] = v;
+            for (int m = 0; m < {n_x}; ++m) v += Rx[i * {n_x1} + m] * Phi0[m * {n_x} + j];
+            Phi[i * {n_x} + j] = v;
         }}
-    if (Psi && {NP} > 0) {{
-        for (int i = 0; i < {NX} * {NP}; ++i) Psi0[i] = Psi[i];
-        for (int j = 0; j < {NP}; ++j) {{
-            double v = gp[k * {NP1} + j];
-            for (int i = 0; i < {NX}; ++i) v += g[i] * Psi0[i * {NP1} + j];
+    if (Psi && {n_p} > 0) {{
+        for (int i = 0; i < {n_x} * {n_p}; ++i) Psi0[i] = Psi[i];
+        for (int j = 0; j < {n_p}; ++j) {{
+            double v = gp[k * {n_p1} + j];
+            for (int i = 0; i < {n_x}; ++i) v += g[i] * Psi0[i * {n_p1} + j];
             s[j] = v / gdot;
         }}
-        for (int i = 0; i < {NX}; ++i)
-            for (int j = 0; j < {NP}; ++j) {{
-                double v = Rp[i * {NP1} + j] + c[i] * s[j];
-                for (int m = 0; m < {NX}; ++m) v += Rx[i * {NX1} + m] * Psi0[m * {NP1} + j];
-                Psi[i * {NP1} + j] = v;
+        for (int i = 0; i < {n_x}; ++i)
+            for (int j = 0; j < {n_p}; ++j) {{
+                double v = Rp[i * {n_p1} + j] + c[i] * s[j];
+                for (int m = 0; m < {n_x}; ++m) v += Rx[i * {n_x1} + m] * Psi0[m * {n_p1} + j];
+                Psi[i * {n_p1} + j] = v;
             }}
     }}
     rc = 0;
@@ -251,29 +263,29 @@ done:
 }}
 """
     psi = f"""
-    if (with_p && {NP} > 0) {{
-        const double* Psi = phi + {NPHI};
-        double* dPsi = dphi + {NPHI};
-        rc = {P}dfdp(t, y, p, mode, B);
+    if (with_p && {n_p} > 0) {{
+        const double* Psi = phi + {n_phi};
+        double* dPsi = dphi + {n_phi};
+        rc = {prefix}dfdp(t, y, p, mode, B);
         if (rc) goto done;
-        for (int i = 0; i < {NX}; ++i)
-            for (int j = 0; j < {NP}; ++j) {{
-                double v = B[i * {NP1} + j];
-                for (int k = 0; k < {NX}; ++k) v += A[i * {NX1} + k] * Psi[k * {NP1} + j];
-                dPsi[i * {NP1} + j] = v;
+        for (int i = 0; i < {n_x}; ++i)
+            for (int j = 0; j < {n_p}; ++j) {{
+                double v = B[i * {n_p1} + j];
+                for (int k = 0; k < {n_x}; ++k) v += A[i * {n_x1} + k] * Psi[k * {n_p1} + j];
+                dPsi[i * {n_p1} + j] = v;
             }}
     }}"""
     head = f"""
-int {P}stm_rhs(double t, const double* y, const double* p, const double* mode, int with_p,
+int {prefix}stm_rhs(double t, const double* y, const double* p, const double* mode, int with_p,
                double* dy) {{
-    const double* phi = y + {NX};
-    double* dphi = dy + {NX};
-    double* A = malloc(sizeof(double) * ({NX1} * {NX1} + {NX1} * {NP1}));
+    const double* phi = y + {n_x};
+    double* dphi = dy + {n_x};
+    double* A = malloc(sizeof(double) * ({n_x1} * {n_x1} + {n_x1} * {n_p1}));
     if (!A) return 3;
-    double* B = A + {NX1} * {NX1};
-    int rc = {P}rhs(t, y, p, mode, dy);
+    double* B = A + {n_x1} * {n_x1};
+    int rc = {prefix}rhs(t, y, p, mode, dy);
     if (rc) goto done;
-    rc = {P}jac(t, y, p, mode, A);
+    rc = {prefix}jac(t, y, p, mode, A);
     if (rc) goto done;"""
     tail = """
 done:
@@ -283,60 +295,63 @@ done:
 """
     if not sparse:
         body = f"""
-    for (int i = 0; i < {NX}; ++i) {{    /* A is mostly zeros for a large system */
-        double* row = dphi + i * {NX};
-        for (int j = 0; j < {NX}; ++j) row[j] = 0.0;
-        for (int k = 0; k < {NX}; ++k) {{
-            const double a = A[i * {NX1} + k];
+    for (int i = 0; i < {n_x}; ++i) {{    /* A is mostly zeros for a large system */
+        double* row = dphi + i * {n_x};
+        for (int j = 0; j < {n_x}; ++j) row[j] = 0.0;
+        for (int k = 0; k < {n_x}; ++k) {{
+            const double a = A[i * {n_x1} + k];
             if (a == 0.0) continue;
-            const double* from = phi + k * {NX};
-            for (int j = 0; j < {NX}; ++j) row[j] += a * from[j];
+            const double* from = phi + k * {n_x};
+            for (int j = 0; j < {n_x}; ++j) row[j] += a * from[j];
         }}
     }}"""
         rest = f"""
-int {P}stm_jump(int k, double t, const double* xm, const double* xp, const double* p,
+int {prefix}stm_jump(int k, double t, const double* xm, const double* xp, const double* p,
                 const double* mm, const double* mp, double* s, int with_p) {{
-    return {P}jump(k, t, xm, xp, p, mm, mp, s, with_p ? s + {NPHI} : 0);
+    return {prefix}jump(k, t, xm, xp, p, mm, mp, s, with_p ? s + {n_phi} : 0);
 }}
 
-void {P}stm_indices(int* out) {{ for (int i = 0; i < {NPHI}; ++i) out[i] = i; }}
+void {prefix}stm_indices(int* out) {{ for (int i = 0; i < {n_phi}; ++i) out[i] = i; }}
 """
-        return NPHI, 0, jump + head + body + psi + tail + rest
+        return n_phi, 0, jump + head + body + psi + tail + rest
 
-    position = {}
-    for i in range(NX):
-        for j in range(NX):
+    position: dict[tuple[int, int], int] = {}
+    for i in range(n_x):
+        for j in range(n_x):
             if reach[i, j]:
                 position[i, j] = len(position)
-    index, ptr, a, b = [], [0], [], []
-    for (i, j), _ in position.items():
-        index.append(i * NX + j)
-        for k in range(NX):
+    index: list[int] = []
+    ptr = [0]
+    a: list[int] = []
+    b: list[int] = []
+    for i, j in position:
+        index.append(i * n_x + j)
+        for k in range(n_x):
             if depends[i, k] and (k, j) in position:
-                a.append(i * NX1 + k)
+                a.append(i * n_x1 + k)
                 b.append(position[k, j])
         ptr.append(len(a))
-    table = lambda name, values: (f"static const int {P}stm_{name}[{max(len(values), 1)}] = "
-                                  f"{{{', '.join(map(str, values or [0]))}}};")
-    tables = "\n".join([table("index", index), table("ptr", ptr), table("a", a), table("b", b)])
+    tables = "\n".join([_table(f"{prefix}stm_index", index), _table(f"{prefix}stm_ptr", ptr),
+                        _table(f"{prefix}stm_a", a), _table(f"{prefix}stm_b", b)])
     body = f"""
-    for (int s = 0; s < {NPHI}; ++s) {{
+    for (int s = 0; s < {n_phi}; ++s) {{
         double v = 0.0;
-        for (int e = {P}stm_ptr[s]; e < {P}stm_ptr[s + 1]; ++e) v += A[{P}stm_a[e]] * phi[{P}stm_b[e]];
+        for (int e = {prefix}stm_ptr[s]; e < {prefix}stm_ptr[s + 1]; ++e)
+            v += A[{prefix}stm_a[e]] * phi[{prefix}stm_b[e]];
         dphi[s] = v;
     }}"""
     rest = f"""
-int {P}stm_jump(int k, double t, const double* xm, const double* xp, const double* p,
+int {prefix}stm_jump(int k, double t, const double* xm, const double* xp, const double* p,
                 const double* mm, const double* mp, double* s, int with_p) {{
-    double* Phi = calloc({NX1} * {NX1}, sizeof(double));
+    double* Phi = calloc({n_x1} * {n_x1}, sizeof(double));
     if (!Phi) return 3;
-    for (int e = 0; e < {NPHI}; ++e) Phi[{P}stm_index[e]] = s[e];
-    int rc = {P}jump(k, t, xm, xp, p, mm, mp, Phi, with_p ? s + {NPHI} : 0);
-    for (int e = 0; e < {NPHI}; ++e) s[e] = Phi[{P}stm_index[e]];
+    for (int e = 0; e < {n_phi}; ++e) Phi[{prefix}stm_index[e]] = s[e];
+    int rc = {prefix}jump(k, t, xm, xp, p, mm, mp, Phi, with_p ? s + {n_phi} : 0);
+    for (int e = 0; e < {n_phi}; ++e) s[e] = Phi[{prefix}stm_index[e]];
     free(Phi);
     return rc;
 }}
 
-void {P}stm_indices(int* out) {{ for (int e = 0; e < {NPHI}; ++e) out[e] = {P}stm_index[e]; }}
+void {prefix}stm_indices(int* out) {{ for (int e = 0; e < {n_phi}; ++e) out[e] = {prefix}stm_index[e]; }}
 """
-    return NPHI, 1, tables + "\n" + jump + head + body + psi + tail + rest
+    return n_phi, 1, tables + "\n" + jump + head + body + psi + tail + rest

@@ -23,15 +23,29 @@ with ``F-`` and ``F+`` the rates just before and after. Without a reset map
 (:mod:`~hybrid_variational_compiler.build`).
 """
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, TypeAlias
 
 import numpy as np
+import numpy.typing as npt
 import sympy as sp
 
 from hybrid_variational_compiler.graph import Graph, Node
 
+if TYPE_CHECKING:
+    from hybrid_variational_compiler.build import Kernels
+    from hybrid_variational_compiler.symbolic import Handler
 
-def _id(graph, x):
+#: A step of a system's graph: its id, a :class:`Node`, or a number (a constant).
+StepLike: TypeAlias = int | float | Node | np.integer | np.floating
+#: What an event's guard or reset may be given as: a step, or (for
+#: :meth:`System.from_sympy`) a SymPy expression.
+Expression: TypeAlias = StepLike | sp.Basic
+
+
+def _id(graph: Graph, x: Expression) -> int:
     if isinstance(x, Node):
         if x.graph is not graph:
             raise ValueError("a node of another graph")
@@ -54,15 +68,14 @@ class Event:
     ``terminal`` event ends the integration (after its reset).
     """
 
-    guard: object
-    reset: object = None
-    flag: int = None
+    guard: Expression
+    reset: Sequence[Expression] | None = None
+    flag: int | None = None
     on_when: int = -1
     terminal: bool = False
-    name: str = None
+    name: str | None = None
 
 
-@dataclass
 class System:
     """``x' = f(t, x, p, mode)`` with events; see the module.
 
@@ -70,30 +83,25 @@ class System:
     the name of its time input, and ``rates`` one step (id or Node) per state.
     """
 
-    graph: Graph
-    states: list
-    rates: list
-    params: list = field(default_factory=list)
-    modes: list = field(default_factory=list)
-    events: list = field(default_factory=list)
-    time: str = "t"
-    name: str = "system"
-
-    def __post_init__(self):
-        g = self.graph
-        self.states = list(self.states)
-        self.params = list(self.params)
-        self.modes = list(self.modes)
-        if len(self.rates) != len(self.states):
-            raise ValueError(f"{len(self.rates)} rates for {len(self.states)} states")
+    def __init__(self, graph: Graph, states: Sequence[str], rates: Sequence[StepLike],
+                 params: Sequence[str] = (), modes: Sequence[str] = (), events: Sequence[Event] = (),
+                 time: str = "t", name: str = "system") -> None:
+        g = self.graph = graph
+        self.states = list(states)
+        self.params = list(params)
+        self.modes = list(modes)
+        self.time = time
+        self.name = name
+        if len(rates) != len(self.states):
+            raise ValueError(f"{len(rates)} rates for {len(self.states)} states")
         names = [self.time, *self.states, *self.params, *self.modes]
         if len(set(names)) != len(names):
             raise ValueError("time, state, parameter and mode names must differ")
         for n in names:
             g.input(n)
-        self.rates = [_id(g, r) for r in self.rates]
-        events = []
-        for e in self.events:
+        self.rates = [_id(g, r) for r in rates]
+        self.events: list[Event] = []
+        for e in events:
             reset = None if e.reset is None else [_id(g, r) for r in e.reset]
             if reset is not None and len(reset) != len(self.states):
                 raise ValueError(f"a reset map needs {len(self.states)} steps, not {len(reset)}")
@@ -101,24 +109,32 @@ class System:
                 raise ValueError(f"flag {e.flag} is not a mode flag")
             if e.on_when not in (-1, 1):
                 raise ValueError("on_when is -1 (decreasing) or +1 (increasing)")
-            events.append(Event(_id(g, e.guard), reset, e.flag, e.on_when, bool(e.terminal),
-                                e.name))
-        self.events = events
+            self.events.append(Event(_id(g, e.guard), reset, e.flag, e.on_when, bool(e.terminal), e.name))
         allowed = set(names)
-        for i in [*self.rates, *(e.guard for e in self.events),
-                  *(r for e in self.events for r in (e.reset or ()))]:
+        for i in [*self.rates, *self.guards(), *(r for k in range(len(self.events)) for r in self.resets(k))]:
             extra = set(g.input_names(i)) - allowed
             if extra:
                 raise ValueError(f"steps depend on inputs that are not states, parameters, "
                                  f"modes or time: {sorted(extra)}")
 
+    def __repr__(self) -> str:
+        return (f"System(name={self.name!r}, states={self.states!r}, params={self.params!r}, "
+                f"modes={self.modes!r}, events={len(self.events)})")
+
     @classmethod
-    def from_sympy(cls, time, states, rates, params=(), modes=(), events=(), name="system",
-                   handlers=None):
+    def from_sympy(cls, time: sp.Symbol, states: Sequence[sp.Symbol], rates: Sequence[sp.Basic],
+                   params: Sequence[sp.Symbol] = (), modes: Sequence[sp.Symbol] = (),
+                   events: Sequence[Event] = (), name: str = "system",
+                   handlers: "Mapping[type[sp.Basic], Handler] | None" = None) -> "System":
         """A system from SymPy symbols and expressions; an event's ``guard`` and
         ``reset`` may be SymPy expressions too."""
         g = Graph()
-        rec = lambda e: g.from_sympy(e, handlers=handlers)
+
+        def rec(e: Expression) -> int:
+            if isinstance(e, sp.Basic):
+                return g.from_sympy(e, handlers=handlers)
+            return _id(g, e)
+
         evs = []
         for e in events:
             evs.append(Event(rec(e.guard), None if e.reset is None else [rec(r) for r in e.reset],
@@ -127,17 +143,21 @@ class System:
                    [s.name for s in params], [s.name for s in modes], evs, time.name, name)
 
     @property
-    def n_states(self):
+    def n_states(self) -> int:
         return len(self.states)
 
-    def resets(self, k):
+    def guards(self) -> list[int]:
+        """The events' guards, as steps."""
+        return [_id(self.graph, e.guard) for e in self.events]
+
+    def resets(self, k: int) -> list[int]:
         """Event ``k``'s reset map, the identity when it has none."""
         e = self.events[k]
         if e.reset is not None:
-            return e.reset
+            return [_id(self.graph, r) for r in e.reset]
         return [self.graph.inputs[s] for s in self.states]
 
-    def stm_pattern(self):
+    def stm_pattern(self) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
         """``(depends, reach)``, both ``n x n``: ``depends[i, k]`` when ``f_i`` involves
         ``x_k``, and ``reach[i, j]`` when ``x_i`` can respond to its start ``x_j``, by the
         flow or by an event's jump. ``Phi`` holds nothing outside ``reach``."""
@@ -147,17 +167,18 @@ class System:
         mode_rows = {}
         for m, flag in enumerate(self.modes):
             mode_rows[m] = g.structure(self.rates, [flag])[:, 0]
+        guards = self.guards()
         for k, e in enumerate(self.events):
             # Phi+ = R_x Phi- + c (g_x Phi-) / gdot: R_x's pattern, and c's rows (where the
             # rates change across the event) times the guard's columns.
-            R = self.resets(k)
-            edges |= g.structure(R, self.states)
+            reset = self.resets(k)
+            edges |= g.structure(reset, self.states)
             changed = np.zeros(n, dtype=bool)
             if e.reset is not None:
-                changed |= g.structure(R, self.states).any(axis=1) | depends.any(axis=1)
+                changed |= g.structure(reset, self.states).any(axis=1) | depends.any(axis=1)
             if e.flag is not None:
                 changed |= mode_rows[e.flag]
-            cols = g.structure([e.guard], self.states)[0]
+            cols = g.structure([guards[k]], self.states)[0]
             edges[np.ix_(changed, cols)] = True
         reach = edges
         while True:
@@ -166,7 +187,8 @@ class System:
                 return depends, reach
             reach = wider
 
-    def compile(self, *, cache_dir=None, force=False, verbose=False):
+    def compile(self, *, cache_dir: str | Path | None = None, force: bool = False,
+                verbose: bool = False) -> "Kernels":
         """Generate, compile (or load from the cache) and return the :class:`Kernels`."""
         from hybrid_variational_compiler.build import build
         return build(self, cache_dir=cache_dir, force=force, verbose=verbose)

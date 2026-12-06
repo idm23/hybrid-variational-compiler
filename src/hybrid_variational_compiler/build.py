@@ -15,21 +15,31 @@ lives in ``$HYBRID_VARIATIONAL_COMPILER_CACHE``, or else
 A C compiler is required, as for any Cython extension.
 """
 
-import glob
 import hashlib
 import importlib.util
+import logging
 import os
 import platform
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Mapping
+from importlib.metadata import version
 from pathlib import Path
-
-import Cython
+from types import ModuleType
+from typing import Protocol, TypedDict, cast
 
 import fast_numerical_integration
+import numpy as np
+import numpy.typing as npt
+from fast_numerical_integration.integrators import OdeSystem
+
+from hybrid_variational_compiler.graph import FloatArray
 from hybrid_variational_compiler.kernels import c_identifier, generate
+from hybrid_variational_compiler.system import System
+
+logger = logging.getLogger(__name__)
 
 _TEMPLATE = Path(__file__).with_name("wrapper_template.pyx")
 
@@ -83,19 +93,87 @@ class BuildError(RuntimeError):
     """The generated kernels failed to compile; the message holds the build log."""
 
 
-def cache_root():
+class Propagated(TypedDict):
+    """What :meth:`KernelModule.propagate` returns."""
+
+    t: float
+    x: FloatArray
+    mode: FloatArray
+    Phi: FloatArray | None
+    Psi: FloatArray | None
+    event_t: FloatArray
+    event_k: npt.NDArray[np.intp]
+    status: int
+    nfev: int
+
+
+class KernelModule(Protocol):
+    """The compiled module of a system's kernels (``wrapper_template.pyx``)."""
+
+    __name__: str
+    N_STATES: int
+    N_PARAMS: int
+    N_MODES: int
+    N_EVENTS: int
+    N_PHI: int
+    SPARSE_STM: bool
+    NAME: str
+    STATE_NAMES: tuple[str, ...]
+    PARAM_NAMES: tuple[str, ...]
+    MODE_NAMES: tuple[str, ...]
+    EVENT_NAMES: tuple[str, ...]
+    STATUS_FAILED: int
+    STATUS_FINISHED: int
+    STATUS_TERMINAL: int
+    STATUS_EVENT_LIMIT: int
+    STATUS_ZENO: int
+    STATUS_JUMP_FAILED: int
+    #: ``Dynamics(params=None, mode=None)``: the system at a fixed mode, as an FNI ``OdeSystem``.
+    Dynamics: Callable[..., OdeSystem]
+
+    def rhs(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
+            mode: npt.ArrayLike | None = None) -> FloatArray: ...
+    def jacobian(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
+                 mode: npt.ArrayLike | None = None) -> FloatArray: ...
+    def dfdp(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
+             mode: npt.ArrayLike | None = None) -> FloatArray: ...
+    def dfdt(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
+             mode: npt.ArrayLike | None = None) -> FloatArray: ...
+    def vjp(self, t: float, x: npt.ArrayLike, w: npt.ArrayLike, params: npt.ArrayLike | None = None,
+            mode: npt.ArrayLike | None = None) -> tuple[FloatArray, FloatArray]: ...
+    def jvp(self, t: float, x: npt.ArrayLike, v: npt.ArrayLike, params: npt.ArrayLike | None = None,
+            mode: npt.ArrayLike | None = None) -> FloatArray: ...
+    def guards(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
+               mode: npt.ArrayLike | None = None) -> FloatArray: ...
+    def guard_gradient(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
+                       mode: npt.ArrayLike | None = None) -> tuple[FloatArray, FloatArray, FloatArray]: ...
+    def reset(self, k: int, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
+              mode: npt.ArrayLike | None = None) -> FloatArray: ...
+    def reset_jacobian(self, k: int, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
+                       mode: npt.ArrayLike | None = None) -> tuple[FloatArray, FloatArray, FloatArray]: ...
+    def phi_indices(self) -> npt.NDArray[np.intp]: ...
+    def propagate(self, t0: float, x0: npt.ArrayLike, t1: float, params: npt.ArrayLike | None = None,
+                  mode: npt.ArrayLike | None = None, *, stm: bool = False, sensitivities: bool = False,
+                  method: str = "DOP853", rtol: float = 1e-10, atol: float = 1e-12,
+                  stm_rtol: float | None = None, stm_atol: float | None = None, max_events: int = 10000,
+                  first_step: float | None = None, max_step: float | None = None,
+                  event_detection: str = "endpoints", n_interior: int = 4,
+                  step_to_event: bool = False) -> Propagated: ...
+
+
+def cache_root() -> Path:
     env = os.environ.get("HYBRID_VARIATIONAL_COMPILER_CACHE")
     if env:
         return Path(env)
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    base = os.environ.get("XDG_CACHE_HOME") or Path("~").expanduser() / ".cache"
     return Path(base) / "hybrid-variational-compiler"
 
 
-def _fni_include():
-    return os.path.dirname(os.path.dirname(fast_numerical_integration.__file__))
+def _fni_include() -> str:
+    return str(Path(fast_numerical_integration.__file__).parent.parent)
 
 
-def _render(system, prefix, header_name, macros):
+def _render(system: System, prefix: str, header_name: str, macros: Mapping[str, int]) -> str:
     values = {
         "name!r": repr(system.name),
         "header": header_name,
@@ -115,45 +193,47 @@ def _render(system, prefix, header_name, macros):
     return text
 
 
-def _fingerprint(*texts):
+def _fingerprint(*texts: str) -> str:
     h = hashlib.sha256()
     pxd = Path(fast_numerical_integration.__file__).with_name("integrators.pxd")
-    for part in (*texts, pxd.read_text(), Cython.__version__, sys.version, platform.machine(),
+    for part in (*texts, pxd.read_text(), version("Cython"), sys.version, platform.machine(),
                  platform.system()):
         h.update(part.encode())
         h.update(b"\0")
     return h.hexdigest()
 
 
-def _find_extension(directory, mod):
-    hits = glob.glob(os.path.join(directory, mod + "*.so")) + glob.glob(
-        os.path.join(directory, mod + "*.pyd"))
+def _find_extension(directory: Path, mod: str) -> Path | None:
+    hits = sorted(directory.glob(mod + "*.so")) + sorted(directory.glob(mod + "*.pyd"))
     return hits[0] if hits else None
 
 
-def _compile(directory, mod, files, verbose):
+def _compile(directory: Path, mod: str, files: Mapping[str, str], verbose: bool) -> None:
     for fname, text in files.items():
-        Path(directory, fname).write_text(text)
+        (directory / fname).write_text(text)
     proc = subprocess.run([sys.executable, "setup.py"], cwd=directory, capture_output=True,
-                          text=True)
+                          text=True, check=False)
     if verbose:
-        print(proc.stdout, proc.stderr, sep="\n")
+        logger.info("building %s:\n%s\n%s", mod, proc.stdout, proc.stderr)
     if proc.returncode != 0 or _find_extension(directory, mod) is None:
         log = (proc.stdout + "\n" + proc.stderr)[-8000:]
         raise BuildError(f"building {mod} failed in {directory}:\n{log}")
 
 
-def _load(mod, path):
+def _load(mod: str, path: Path) -> ModuleType:
     if mod in sys.modules:
         return sys.modules[mod]
     spec = importlib.util.spec_from_file_location(mod, path)
+    if spec is None or spec.loader is None:
+        raise BuildError(f"{path} cannot be imported as {mod}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     sys.modules[mod] = module
     return module
 
 
-def build(system, *, cache_dir=None, force=False, verbose=False):
+def build(system: System, *, cache_dir: str | Path | None = None, force: bool = False,
+          verbose: bool = False) -> "Kernels":
     """Generate, compile (or load from the cache) and return the kernels of ``system``."""
     ident = c_identifier(system.name)
     prefix, header, source, macros = generate(system, ident)
@@ -172,7 +252,7 @@ def build(system, *, cache_dir=None, force=False, verbose=False):
     if path is None:
         if force and final.exists():
             shutil.rmtree(final)
-        tmp = tempfile.mkdtemp(prefix=mod + ".", dir=root)
+        tmp = Path(tempfile.mkdtemp(prefix=mod + ".", dir=root))
         try:
             _compile(tmp, mod, {
                 mod + ".pyx": wrapper,
@@ -181,15 +261,17 @@ def build(system, *, cache_dir=None, force=False, verbose=False):
                 "setup.py": _SETUP.format(mod=mod, fni_include=_fni_include()),
             }, verbose)
             try:
-                os.rename(tmp, final)
+                tmp.rename(final)
             except OSError:              # another process finished first
                 shutil.rmtree(tmp, ignore_errors=True)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
         path = _find_extension(final, mod)
-    module = _load(mod, path)
-    return Kernels(system, module, prefix, header, source, Path(path))
+        if path is None:
+            raise BuildError(f"building {mod} left no extension module in {final}")
+    module = cast(KernelModule, _load(mod, path))
+    return Kernels(system, module, prefix, header, source, path)
 
 
 class Kernels:
@@ -197,36 +279,45 @@ class Kernels:
 
     The module's functions are attributes: ``rhs``, ``jacobian``, ``dfdp``,
     ``dfdt``, ``vjp``, ``jvp``, ``guards``, ``guard_gradient``, ``reset``,
-    ``reset_jacobian``, ``propagate``, and the FNI ``OdeSystem`` ``Dynamics``.
-    States, parameters and modes go in the orders of ``system.states``,
-    ``system.params`` and ``system.modes``.
+    ``reset_jacobian``, ``phi_indices``, ``propagate``, and the FNI ``OdeSystem``
+    ``Dynamics``; ``module`` has the rest (:class:`KernelModule`). States, parameters
+    and modes go in the orders of ``system.states``, ``system.params`` and
+    ``system.modes``.
     """
 
-    def __init__(self, system, module, prefix, header, source, path):
+    def __init__(self, system: System, module: KernelModule, prefix: str, header: str, source: str,
+                 path: Path) -> None:
         self.system = system
         self.module = module
         self.prefix = prefix
         self.header = header
         self.source = source
         self.path = path
+        # the module's own functions, found once: a solve calls these often
+        self.rhs = module.rhs
+        self.jacobian = module.jacobian
+        self.dfdp = module.dfdp
+        self.dfdt = module.dfdt
+        self.vjp = module.vjp
+        self.jvp = module.jvp
+        self.guards = module.guards
+        self.guard_gradient = module.guard_gradient
+        self.reset = module.reset
+        self.reset_jacobian = module.reset_jacobian
+        self.phi_indices = module.phi_indices
+        self.propagate = module.propagate
+        self.Dynamics = module.Dynamics
 
-    def __getattr__(self, attr):
-        if attr.startswith("_"):
-            raise AttributeError(attr)
-        value = getattr(self.module, attr)
-        self.__dict__[attr] = value      # found once; a solve looks these up often
-        return value
-
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<Kernels {self.module.__name__} at {self.path}>"
 
-    def write_c(self, directory):
+    def write_c(self, directory: str | Path) -> tuple[Path, Path]:
         """Write the plain-C kernels (``<prefix>kernels.h`` / ``.c``) to ``directory``."""
-        directory = Path(directory)
-        directory.mkdir(parents=True, exist_ok=True)
+        out = Path(directory)
+        out.mkdir(parents=True, exist_ok=True)
         stem = self.prefix + "kernels"
         source = self.source.replace(f'#include "{self.module.__name__}_kernels.h"',
                                      f'#include "{stem}.h"')
-        (directory / f"{stem}.h").write_text(self.header)
-        (directory / f"{stem}.c").write_text(source)
-        return directory / f"{stem}.h", directory / f"{stem}.c"
+        (out / f"{stem}.h").write_text(self.header)
+        (out / f"{stem}.c").write_text(source)
+        return out / f"{stem}.h", out / f"{stem}.c"
