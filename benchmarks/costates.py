@@ -20,10 +20,13 @@ compiled. Run ``python benchmarks/costates.py --degree 2 --sympy``.
 """
 
 import argparse
+import logging
 import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -32,60 +35,99 @@ from analytical_astro_prop import Gravity, equinoctial
 
 from hybrid_variational_compiler import Graph, System, cgen
 
+logger = logging.getLogger(__name__)
+
 ELEMENTS = ("p", "f", "g", "h", "k", "L")
 
 
-def transfer(degree):
-    """``(x, lam, u, params, f)``: the dynamics as SymPy expressions."""
-    mee = sp.symbols(ELEMENTS, real=True)
+@dataclass
+class Transfer:
+    """The dynamics as SymPy expressions: states, costates, controls, parameters, rates."""
+
+    x: list[sp.Symbol]
+    lam: list[sp.Symbol]
+    u: list[sp.Symbol]
+    params: list[sp.Symbol]
+    f: list[sp.Expr]
+
+
+@dataclass
+class SympyRoute:
+    exprs: list[sp.Expr]
+    t_system: float
+    t_jacobian: float
+    t_cse: float
+    ops: int
+
+
+@dataclass
+class GraphRoute:
+    graph: Graph
+    rates: list[int]
+    outs: list[int]
+    t_system: float
+    t_jacobian: float
+    ops: int
+    ops_rates: int
+
+
+@dataclass
+class CBuild:
+    t_emit: float
+    n_bytes: int
+    t_cc: float | None
+
+
+def transfer(degree: int) -> Transfer:
+    """The minimum-time transfer's dynamics with zonal harmonics up to ``degree``."""
+    mee = [sp.Symbol(n, real=True) for n in ELEMENTS]
     m = sp.Symbol("m", positive=True)
-    u = sp.symbols("u_r u_t u_n", real=True)
-    T, c = sp.symbols("T_max c", positive=True)
-    J = {n: sp.Symbol(f"J{n}", real=True) for n in range(2, degree + 1)}
-    gravity = Gravity(1, 1, J)          # canonical units: mu = 1, lengths in body radii
-    f = [*equinoctial(gravity, mee, [T * ui / m for ui in u]), -T / c]
+    u = [sp.Symbol(n, real=True) for n in ("u_r", "u_t", "u_n")]
+    thrust, c = sp.Symbol("T_max", positive=True), sp.Symbol("c", positive=True)
+    zonal = {n: sp.Symbol(f"J{n}", real=True) for n in range(2, degree + 1)}
+    gravity = Gravity(1, 1, zonal)          # canonical units: mu = 1, lengths in body radii
+    f = [*equinoctial(gravity, mee, [thrust * ui / m for ui in u]), -thrust / c]
     x = [*mee, m]
-    lam = sp.symbols([f"lam_{s.name}" for s in x], real=True)
-    return x, lam, u, [T, c, *J.values()], f
+    lam = [sp.Symbol(f"lam_{s.name}", real=True) for s in x]
+    return Transfer(x, lam, u, [thrust, c, *zonal.values()], f)
 
 
-def by_sympy(x, lam, u, f):
+def by_sympy(tr: Transfer) -> SympyRoute:
     t0 = time.perf_counter()
-    H = 1 + sum(l * e for l, e in zip(lam, f))
-    Hu = [sp.diff(H, ui) for ui in u]
-    norm = sp.sqrt(sum(h ** 2 for h in Hu))
-    law = {ui: -h / norm for ui, h in zip(u, Hu)}
-    F = [e.subs(law) for e in f] + [-sp.diff(H, s).subs(law) for s in x]
+    ham = 1 + sum(lm * e for lm, e in zip(tr.lam, tr.f, strict=True))
+    ham_u = [sp.diff(ham, ui) for ui in tr.u]
+    norm = sp.sqrt(sum(h ** 2 for h in ham_u))
+    law = {ui: -h / norm for ui, h in zip(tr.u, ham_u, strict=True)}
+    pairs = list(law.items())
+    rates = [e.subs(pairs) for e in tr.f] + [-sp.diff(ham, s).subs(pairs) for s in tr.x]
     t_system = time.perf_counter() - t0
-    z = [*x, *lam]
-    A = [sp.diff(e, s) for e in F for s in z]
+    z = [*tr.x, *tr.lam]
+    jac = [sp.diff(e, s) for e in rates for s in z]
     t_jacobian = time.perf_counter() - t0 - t_system
-    repl, reduced = sp.cse(F + A)
+    repl, reduced = sp.cse(rates + jac)
     t_cse = time.perf_counter() - t0 - t_system - t_jacobian
     ops = sum(sp.count_ops(e) for _, e in repl) + sum(sp.count_ops(e) for e in reduced)
-    return F + A, {"system": t_system, "jacobian": t_jacobian, "cse": t_cse, "ops": ops}
+    return SympyRoute(rates + jac, t_system, t_jacobian, t_cse, int(ops))
 
 
-def by_graph(x, lam, u, f):
+def by_graph(tr: Transfer) -> GraphRoute:
     t0 = time.perf_counter()
     g = Graph()
-    fx = [g.from_sympy(e) for e in f]
-    lam_ids = [g.input(s.name) for s in lam]
-    a = g.vjp(fx, lam_ids, [s.name for s in u])                  # B^T lambda = H_u
+    fx = [g.from_sympy(e) for e in tr.f]
+    lam_ids = [g.input(s.name) for s in tr.lam]
+    a = g.vjp(fx, lam_ids, [s.name for s in tr.u])                  # B^T lambda = H_u
     norm = g.sqrt(g.add(g.add(g.mul(a[0], a[0]), g.mul(a[1], a[1])), g.mul(a[2], a[2])))
-    law = {s.name: g.neg(g.div(ai, norm)) for s, ai in zip(u, a)}
-    Hx = g.vjp(fx, lam_ids, [s.name for s in x])                  # H_x, u still free
-    F = g.substitute(fx + [g.neg(v) for v in Hx], law)
+    law = {s.name: g.neg(g.div(ai, norm)) for s, ai in zip(tr.u, a, strict=True)}
+    ham_x = g.vjp(fx, lam_ids, [s.name for s in tr.x])               # H_x, u still free
+    rates = g.substitute(fx + [g.neg(v) for v in ham_x], law)
     t_system = time.perf_counter() - t0
-    z = [s.name for s in (*x, *lam)]
-    J = g.jacobian(F, z)
-    A = [e for row in J for e in row]
+    z = [s.name for s in (*tr.x, *tr.lam)]
+    jac = [e for row in g.jacobian(rates, z) for e in row]
     t_jacobian = time.perf_counter() - t0 - t_system
-    return g, F, F + A, {"system": t_system, "jacobian": t_jacobian, "ops": g.count(F + A),
-                         "ops_F": g.count(F)}
+    return GraphRoute(g, rates, rates + jac, t_system, t_jacobian, g.count(rates + jac), g.count(rates))
 
 
-def compile_c(g, outs, names):
+def compile_c(g: Graph, outs: Sequence[int], names: dict[str, str]) -> CBuild:
     params = [("double", "t"), ("const double*", "z"), ("const double*", "p"), ("double*", "out")]
     t0 = time.perf_counter()
     source = "#include <math.h>\n\n" + cgen.function(
@@ -93,7 +135,7 @@ def compile_c(g, outs, names):
     t_emit = time.perf_counter() - t0
     cc = shutil.which("cc") or shutil.which("gcc")
     if cc is None:
-        return {"emit": t_emit, "bytes": len(source)}
+        return CBuild(t_emit, len(source), None)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp, "system.c")
         path.write_text(source)
@@ -101,69 +143,83 @@ def compile_c(g, outs, names):
         subprocess.run([cc, "-O3", "-ffp-contract=off", "-c", "-o", str(Path(tmp, "s.o")),
                         str(path)], check=True)
         t_cc = time.perf_counter() - t0
-    return {"emit": t_emit, "bytes": len(source), "cc": t_cc}
+    return CBuild(t_emit, len(source), t_cc)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+def random_points(tr: Transfer, n: int) -> list[dict[str, float]]:
+    """``n`` random states, costates and parameters, by name."""
+    rng = np.random.default_rng(0)
+    points = []
+    for _ in range(n):
+        el = [rng.uniform(1.1, 3.0), *rng.uniform(-0.3, 0.3, 4), rng.uniform(-np.pi, np.pi)]
+        point = {s.name: float(v) for s, v in zip(tr.x, [*el, rng.uniform(0.5, 1.0)], strict=True)}
+        point.update({s.name: float(v) for s, v in zip(tr.lam, rng.normal(size=len(tr.lam)), strict=True)})
+        point.update({"T_max": 0.01, "c": 0.4})
+        point.update({s.name: 1e-3 * float(rng.normal()) for s in tr.params[2:]})
+        points.append(point)
+    return points
+
+
+def time_propagation(tr: Transfer, route: GraphRoute, point: dict[str, float], degree: int) -> None:
+    z = [*tr.x, *tr.lam]
+    system = System(route.graph, [s.name for s in z], route.rates, params=[s.name for s in tr.params],
+                    name=f"transfer_j{degree}")
+    t0 = time.perf_counter()
+    k = system.compile()
+    logger.info("compiled kernels (or loaded them from the cache) in %.1f s", time.perf_counter() - t0)
+    z0 = [point[s.name] for s in z]
+    pv = [point[s.name] for s in tr.params]
+    for stm in (False, True):
+        k.propagate(0.0, z0, 0.1, pv, stm=stm)                   # warm up
+        t0 = time.perf_counter()
+        r = k.propagate(0.0, z0, 10.0, pv, stm=stm, rtol=1e-10, atol=1e-12)
+        dt = time.perf_counter() - t0
+        logger.info("propagate 10 time units%s: %.1f ms, %d evaluations, status %d",
+                    " with the 14 x 14 STM" if stm else "", 1e3 * dt, r["nfev"], r["status"])
+
+
+def compare_with_sympy(tr: Transfer, route: GraphRoute, points: Sequence[dict[str, float]]) -> None:
+    ss = by_sympy(tr)
+    logger.info("sympy:  system %.2f s, Jacobian %.2f s, cse %.2f s; %d operations after cse",
+                ss.t_system, ss.t_jacobian, ss.t_cse, ss.ops)
+    symbols = [*tr.x, *tr.lam, *tr.params]
+    fn = sp.lambdify(symbols, ss.exprs, modules="numpy", cse=True)
+    worst = 0.0
+    for point in points:
+        want = np.array(fn(*[point[s.name] for s in symbols]), dtype=float)
+        got = np.array(route.graph.evaluate(route.outs, point), dtype=float)
+        worst = max(worst, float(np.max(np.abs(got - want) / (1 + np.abs(want)))))
+    logger.info("graph against sympy: largest difference %.1e (relative)", worst)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--degree", type=int, default=2, help="highest zonal harmonic (1: two-body)")
     ap.add_argument("--sympy", action="store_true", help="also time the SymPy route")
     ap.add_argument("--propagate", action="store_true",
                     help="compile the system and time a propagation with its STM")
     args = ap.parse_args()
+    degree: int = args.degree
 
-    x, lam, u, params, f = transfer(args.degree)
-    z = [*x, *lam]
-    print(f"zonal degree {args.degree}: {len(z)} states and costates, {len(params)} parameters")
+    tr = transfer(degree)
+    z = [*tr.x, *tr.lam]
+    logger.info("zonal degree %d: %d states and costates, %d parameters", degree, len(z), len(tr.params))
 
-    g, F, outs, gs = by_graph(x, lam, u, f)
-    print(f"graph:  system {1e3 * gs['system']:.0f} ms, Jacobian {1e3 * gs['jacobian']:.0f} ms; "
-          f"{gs['ops_F']} operations for F, {gs['ops']} for F and dF/dz")
+    route = by_graph(tr)
+    logger.info("graph:  system %.0f ms, Jacobian %.0f ms; %d operations for F, %d for F and dF/dz",
+                1e3 * route.t_system, 1e3 * route.t_jacobian, route.ops_rates, route.ops)
     names = {s.name: f"z[{i}]" for i, s in enumerate(z)}
-    names.update({s.name: f"p[{j}]" for j, s in enumerate(params)})
-    cs = compile_c(g, outs, names)
-    print(f"        C {cs['bytes'] / 1e3:.0f} kB emitted in {cs['emit']:.2f} s"
-          + (f", compiled (-O3) in {cs['cc']:.1f} s" if "cc" in cs else ""))
+    names.update({s.name: f"p[{j}]" for j, s in enumerate(tr.params)})
+    cs = compile_c(route.graph, route.outs, names)
+    compiled = "" if cs.t_cc is None else f", compiled (-O3) in {cs.t_cc:.1f} s"
+    logger.info("        C %.0f kB emitted in %.2f s%s", cs.n_bytes / 1e3, cs.t_emit, compiled)
 
-    rng = np.random.default_rng(0)
-    points = []
-    for _ in range(5):
-        el = [rng.uniform(1.1, 3.0), *rng.uniform(-0.3, 0.3, 4), rng.uniform(-np.pi, np.pi)]
-        point = dict(zip([s.name for s in x], [*el, rng.uniform(0.5, 1.0)]))
-        point.update({s.name: v for s, v in zip(lam, rng.normal(size=len(lam)))})
-        point.update({"T_max": 0.01, "c": 0.4})
-        point.update({s.name: 1e-3 * rng.normal() for s in params[2:]})
-        points.append(point)
-
+    points = random_points(tr, 5)
     if args.propagate:
-        system = System(g, [s.name for s in z], F, params=[s.name for s in params],
-                        name=f"transfer_j{args.degree}")
-        t0 = time.perf_counter()
-        k = system.compile()
-        print(f"compiled kernels (or loaded them from the cache) in {time.perf_counter() - t0:.1f} s")
-        point = points[0]
-        z0 = [point[s.name] for s in z]
-        pv = [point[s.name] for s in params]
-        for stm in (False, True):
-            k.propagate(0.0, z0, 0.1, pv, stm=stm)                   # warm up
-            t0 = time.perf_counter()
-            r = k.propagate(0.0, z0, 10.0, pv, stm=stm, rtol=1e-10, atol=1e-12)
-            dt = time.perf_counter() - t0
-            print(f"propagate 10 time units{' with the 14 x 14 STM' if stm else ''}: "
-                  f"{1e3 * dt:.1f} ms, {r['nfev']} evaluations, status {r['status']}")
-
+        time_propagation(tr, route, points[0], degree)
     if args.sympy:
-        exprs, ss = by_sympy(x, lam, u, f)
-        print(f"sympy:  system {ss['system']:.2f} s, Jacobian {ss['jacobian']:.2f} s, "
-              f"cse {ss['cse']:.2f} s; {ss['ops']} operations after cse")
-        symbols = [*z, *params]
-        fn = sp.lambdify(symbols, exprs, modules="numpy", cse=True)
-        worst = 0.0
-        for point in points:
-            want = np.array(fn(*[point[s.name] for s in symbols]), dtype=float)
-            got = np.array(g.evaluate(outs, point), dtype=float)
-            worst = max(worst, float(np.max(np.abs(got - want) / (1 + np.abs(want)))))
-        print(f"graph against sympy: largest difference {worst:.1e} (relative)")
+        compare_with_sympy(tr, route, points)
 
 
 if __name__ == "__main__":

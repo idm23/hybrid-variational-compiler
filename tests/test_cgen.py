@@ -5,12 +5,16 @@ import ctypes
 import math
 import shutil
 import subprocess
+from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 
 import hybrid_variational_compiler as hvc
 from hybrid_variational_compiler import Extern, Graph, cgen
+from hybrid_variational_compiler.graph import FloatArray
 
 CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
 pytestmark = pytest.mark.skipif(CC is None, reason="no C compiler")
@@ -22,7 +26,8 @@ HYPOT3 = Extern(
              "{ return sqrt(a * a + b * b + c * c); }")
 
 
-def compile_function(tmp_path, source, name="f"):
+def compile_function(tmp_path: Path, source: str, name: str = "f") -> Callable[[npt.ArrayLike, int], FloatArray]:
+    assert CC is not None
     c = tmp_path / f"{name}.c"
     so = tmp_path / f"{name}.so"
     c.write_text("#include <math.h>\n\n" + source)
@@ -31,7 +36,7 @@ def compile_function(tmp_path, source, name="f"):
     fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
     fn.restype = ctypes.c_int
 
-    def call(x, n_out):
+    def call(x: npt.ArrayLike, n_out: int) -> FloatArray:
         xa = np.ascontiguousarray(x, dtype=float)
         out = np.zeros(n_out)
         rc = fn(xa.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
@@ -41,7 +46,7 @@ def compile_function(tmp_path, source, name="f"):
     return call
 
 
-def a_program():
+def a_program() -> tuple[Graph, list[int]]:
     g = Graph()
     x = g.vars("a b c")
     a, b, c = x
@@ -57,11 +62,11 @@ def a_program():
 
 
 @pytest.mark.parametrize("chunk", [cgen.CHUNK, 3])
-def test_c_matches_the_graph(tmp_path, chunk):
+def test_c_matches_the_graph(tmp_path: Path, chunk: int) -> None:
     g, outs = a_program()
     names = {"a": "x[0]", "b": "x[1]", "c": "x[2]"}
     params = [("const double*", "x"), ("double*", "out")]
-    source = "\n\n".join(cgen.extern_sources(g, outs) + [cgen.function(
+    source = "\n\n".join([*cgen.extern_sources(g, outs), cgen.function(
         g, "f", params, names, [(f"out[{k}]", s) for k, s in enumerate(outs)], chunk=chunk)])
     if chunk == 3:
         assert "static void f_h_0(" in source
@@ -69,23 +74,23 @@ def test_c_matches_the_graph(tmp_path, chunk):
     rng = np.random.default_rng(0)
     for _ in range(20):
         p = rng.uniform([-1, 0.2, -1], [1, 2, 1])
-        want = np.array(g.evaluate(outs, dict(zip("abc", p))), dtype=float)
+        want = np.array(g.evaluate(outs, dict(zip("abc", p, strict=True))), dtype=float)
         assert f(p, len(outs)) == pytest.approx(want, rel=1e-13, abs=1e-14)
 
 
-def test_literals():
+def test_literals() -> None:
     assert cgen.literal(1.5) == "1.5"
     assert cgen.literal(-2.0) == "(-2.0)"
     assert cgen.literal(math.inf) == "HUGE_VAL" and cgen.literal(-math.inf) == "(-HUGE_VAL)"
     assert cgen.literal(math.nan) == "NAN"
 
 
-def test_extern_sources_are_emitted_once():
+def test_extern_sources_are_emitted_once() -> None:
     g, outs = a_program()
     assert cgen.extern_sources(g, outs) == [HYPOT3.c_source]
 
 
-def test_shared_c_is_emitted_once_before_the_externs(tmp_path):
+def test_shared_c_is_emitted_once_before_the_externs(tmp_path: Path) -> None:
     """Two externs on one table: the table once, first; and the C computes."""
     table = "static const double scale_table[2] = {2.0, 3.0};"
     scaled = [Extern(f"scaled{i}", 1, lambda x, i=i: (2.0, 3.0)[i] * x, lambda g, args: [g.const(1.0)],
@@ -97,5 +102,5 @@ def test_shared_c_is_emitted_once_before_the_externs(tmp_path):
     sources = cgen.extern_sources(g, [out])
     assert sources[0] == table and len(sources) == 3 and sources.count(table) == 1
     params = [("const double*", "x"), ("double*", "out")]
-    source = "\n\n".join(sources + [cgen.function(g, "f", params, {"x": "x[0]"}, [("out[0]", out)])])
+    source = "\n\n".join([*sources, cgen.function(g, "f", params, {"x": "x[0]"}, [("out[0]", out)])])
     assert compile_function(tmp_path, source)([1.5], 1) == pytest.approx([7.5])

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import sympy as sp
 
-from hybrid_variational_compiler import Graph, Unsupported
+from hybrid_variational_compiler import Graph, UnsupportedError
 
 x, y, z = sp.symbols("x y z", real=True)
 POINTS = [{"x": 0.3, "y": 1.7, "z": -0.4}, {"x": -1.1, "y": 0.6, "z": 0.9},
@@ -26,28 +26,35 @@ EXPRS = [
 ]
 
 
+def at(expr: sp.Basic, p: dict[str, float]) -> float:
+    """``expr`` at the point ``p``, as a float."""
+    value = expr.subs({x: p["x"], y: p["y"], z: p["z"]})
+    assert isinstance(value, sp.Expr)
+    return float(value)
+
+
 @pytest.mark.parametrize("expr", EXPRS, ids=[str(i) for i in range(len(EXPRS))])
-def test_recorded_expressions_evaluate_as_sympy(expr):
+def test_recorded_expressions_evaluate_as_sympy(expr: sp.Expr) -> None:
     g = Graph()
     i = g.from_sympy(expr)
     for p in POINTS:
-        ref = float(expr.subs({x: p["x"], y: p["y"], z: p["z"]}))
+        ref = at(expr, p)
         assert g.evaluate([i], p)[0] == pytest.approx(ref, rel=1e-13, abs=1e-14)
 
 
 @pytest.mark.parametrize("expr", EXPRS[:7], ids=[str(i) for i in range(7)])
-def test_derivatives_agree_with_sympy(expr):
+def test_derivatives_agree_with_sympy(expr: sp.Expr) -> None:
     g = Graph()
     i = g.from_sympy(expr)
     for s in (x, y, z):
         d = g.diff(i, s.name)
         ref = sp.diff(expr, s)
         for p in POINTS[:2]:
-            want = float(ref.subs({x: p["x"], y: p["y"], z: p["z"]}))
+            want = at(ref, p)
             assert g.evaluate([d], p)[0] == pytest.approx(want, rel=1e-12, abs=1e-13)
 
 
-def test_shared_subexpressions_are_recorded_once():
+def test_shared_subexpressions_are_recorded_once() -> None:
     g = Graph()
     e = sp.sin(x * y)
     a = g.from_sympy(e + x)
@@ -57,7 +64,7 @@ def test_shared_subexpressions_are_recorded_once():
     assert g.from_sympy(e + x) == a and b != a
 
 
-def test_symbols_and_handlers():
+def test_symbols_and_handlers() -> None:
     g = Graph()
     zi = g.input("z[0]")
     i = g.from_sympy(x * y, symbols={x: zi})
@@ -69,12 +76,12 @@ def test_symbols_and_handlers():
 
 @pytest.mark.parametrize("expr", [sp.floor(x), sp.I * x,
                                   sp.Piecewise((x, sp.Eq(x, y)), (y, True))])
-def test_unsupported_expressions_raise(expr):
-    with pytest.raises(Unsupported):
+def test_unsupported_expressions_raise(expr: sp.Expr) -> None:
+    with pytest.raises(UnsupportedError):
         Graph().from_sympy(expr)
 
 
-def test_outlined_steps_differentiate_and_substitute_in_sympy():
+def test_outlined_steps_differentiate_and_substitute_in_sympy() -> None:
     g = Graph()
     i = g.from_sympy(sp.sin(x * y) * sp.exp(z))
     o = g.outlined(i)
@@ -82,7 +89,7 @@ def test_outlined_steps_differentiate_and_substitute_in_sympy():
     p = {"x": 0.4, "y": -0.9, "z": 0.2}
     d = sp.diff(o, x)                      # another outlined step
     back = g.from_sympy(d)
-    ref = float(sp.diff(sp.sin(x * y) * sp.exp(z), x).subs({x: .4, y: -.9, z: .2}))
+    ref = at(sp.diff(sp.sin(x * y) * sp.exp(z), x), {"x": 0.4, "y": -0.9, "z": 0.2})
     assert g.evaluate([back], p)[0] == pytest.approx(ref, rel=1e-13)
     # Substituting into an outlined step substitutes into the step it stands for.
     sub = o.subs(y, 2 * x)
@@ -95,18 +102,16 @@ def test_outlined_steps_differentiate_and_substitute_in_sympy():
     assert g.evaluate([k], p)[0] == pytest.approx(fd, rel=1e-7)
 
 
-def test_outlined_prints_as_its_c_local():
+def test_outlined_prints_as_its_c_local() -> None:
     g = Graph()
     o = g.outlined(g.from_sympy(sp.sin(x) * y))
     assert sp.ccode(o + 1).startswith("o_")
 
 
-def test_written_out_round_trips():
+def test_written_out_round_trips() -> None:
     for expr in EXPRS:
         g = Graph()
         i = g.from_sympy(expr)
         back = g.to_sympy(i)
         for p in POINTS:
-            sub = {x: p["x"], y: p["y"], z: p["z"]}
-            assert float(back.subs(sub)) == pytest.approx(float(expr.subs(sub)), rel=1e-12,
-                                                          abs=1e-14)
+            assert at(back, p) == pytest.approx(at(expr, p), rel=1e-12, abs=1e-14)
