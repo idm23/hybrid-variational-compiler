@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hybrid-variational-compiler"
-version = "0.4.0"
+version = "0.5.0"
 description = "Compile differentiable hybrid ODEs into variational kernels (STM, sensitivities, events and jumps) for fast-numerical-integration"
 readme = "README.md"
 license = "MIT"
@@ -24,7 +24,7 @@ classifiers = [
 # compiler), against fast-numerical-integration's C API.
 dependencies = [
     "cython>=3.0",
-    "fast-numerical-integration>=0.6.0",
+    "fast-numerical-integration>=0.7.0",
     "numpy>=2.0",
     "setuptools>=77",
     "sympy>=1.12",
@@ -44,7 +44,7 @@ bench = ["analytical-astro-prop>=0.1.0"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-hybrid_variational_compiler = ["wrapper_template.pyx"]
+hybrid_variational_compiler = ["wrapper_template.pyx", "py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
