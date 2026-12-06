@@ -16,30 +16,62 @@ one opaque function, so SymPy can carry a large graph around (substitute into
 it, differentiate it) without writing it out.
 """
 
-import sympy as sp
+from collections.abc import Callable, Mapping, MutableMapping
+from typing import TypeAlias, cast
 
-from hybrid_variational_compiler.graph import Unsupported
+import sympy as sp
+from sympy.printing.codeprinter import CodePrinter
+
+from hybrid_variational_compiler.graph import Graph, UnaryOp, UnsupportedError
 
 OUTLINED_PREFIX = "o_"   # the C local holding an outlined step's value
 
-_UNARY = {sp.sin: "sin", sp.cos: "cos", sp.tan: "tan", sp.exp: "exp", sp.log: "log",
-          sp.asin: "asin", sp.acos: "acos", sp.atan: "atan", sp.sinh: "sinh",
-          sp.cosh: "cosh", sp.tanh: "tanh", sp.Abs: "abs"}
-_TO_SYMPY = {"sqrt": sp.sqrt, "sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "exp": sp.exp,
-             "log": sp.log, "asin": sp.asin, "acos": sp.acos, "atan": sp.atan,
-             "sinh": sp.sinh, "cosh": sp.cosh, "tanh": sp.tanh, "abs": sp.Abs}
+#: Records a SymPy function the graph does not know: ``handler(graph, arg_ids) -> id``.
+Handler: TypeAlias = Callable[[Graph, list[int]], int]
+
+_UNARY: dict[type[sp.Basic], UnaryOp] = {
+    sp.sin: "sin", sp.cos: "cos", sp.tan: "tan", sp.exp: "exp", sp.log: "log", sp.asin: "asin",
+    sp.acos: "acos", sp.atan: "atan", sp.sinh: "sinh", sp.cosh: "cosh", sp.tanh: "tanh", sp.Abs: "abs"}
+_TO_SYMPY: dict[str, Callable[[sp.Basic], sp.Expr]] = {
+    "sqrt": sp.sqrt, "sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "exp": sp.exp, "log": sp.log,
+    "asin": sp.asin, "acos": sp.acos, "atan": sp.atan, "sinh": sp.sinh, "cosh": sp.cosh,
+    "tanh": sp.tanh, "abs": sp.Abs}
 _GREATER = (sp.GreaterThan, sp.StrictGreaterThan)
 _LESSER = (sp.LessThan, sp.StrictLessThan)
 
 
-def _is_own_outlined(graph, e):
+def _is_own_outlined(graph: Graph, e: sp.Basic) -> bool:
     return isinstance(e, Outlined) and e.graph is graph
 
 
-def _children(graph, e):
+def _expr(x: sp.Basic) -> sp.Expr:
+    """``x`` as an expression, which every SymPy object a graph records or writes is."""
+    if not isinstance(x, sp.Expr):
+        raise TypeError(f"expected a SymPy expression, not {type(x).__name__}")
+    return x
+
+
+def _step_of(e: sp.Basic) -> int:
+    """The step id an :class:`Outlined` carries as its first argument."""
+    arg = e.args[0]
+    if not isinstance(arg, sp.Integer):
+        raise TypeError(f"an outlined step's id is an integer, not {arg}")
+    return int(arg)
+
+
+def _pieces(e: sp.Piecewise) -> list[tuple[sp.Basic, sp.Basic]]:
+    """A ``Piecewise``'s ``(expression, condition)`` pairs."""
+    out = []
+    for pair in e.args:
+        expr, cond = pair.args
+        out.append((expr, cond))
+    return out
+
+
+def _children(graph: Graph, e: sp.Basic) -> list[sp.Basic]:
     if isinstance(e, sp.Piecewise):
         out = []
-        for expr, cond in e.args:
+        for expr, cond in _pieces(e):
             out.append(expr)
             if isinstance(cond, sp.core.relational.Relational):
                 out.extend([cond.lhs, cond.rhs])
@@ -49,7 +81,7 @@ def _children(graph, e):
     return list(e.args)
 
 
-def _condition(graph, cond, memo):
+def _condition(graph: Graph, cond: sp.Basic | bool, memo: Mapping[sp.Basic, int]) -> int | bool:
     """The step whose sign decides ``cond`` (``>= 0``: true), or True/False."""
     if cond is sp.true or cond is True:
         return True
@@ -59,10 +91,11 @@ def _condition(graph, cond, memo):
         return graph.sub(memo[cond.lhs], memo[cond.rhs])
     if isinstance(cond, _LESSER):
         return graph.sub(memo[cond.rhs], memo[cond.lhs])
-    raise Unsupported(f"a Piecewise condition must be a comparison, not {cond}")
+    raise UnsupportedError(f"a Piecewise condition must be a comparison, not {cond}")
 
 
-def _build(graph, e, memo, handlers):
+def _build(graph: Graph, e: sp.Basic, memo: Mapping[sp.Basic, int],
+           handlers: Mapping[type[sp.Basic], Handler] | None) -> int:
     g = graph
     if handlers and e.func in handlers:
         return int(handlers[e.func](g, [memo[a] for a in e.args]))
@@ -74,16 +107,16 @@ def _build(graph, e, memo, handlers):
     if e.is_Mul:
         num, den = g.one, g.one
         for a in e.args:
-            if a.is_Pow and a.exp.is_Integer and a.exp < 0:
+            if isinstance(a, sp.Pow) and isinstance(a.exp, sp.Integer) and a.exp < 0:
                 den = g.mul(den, g.power(memo[a.base], -int(a.exp)))
             else:
                 num = g.mul(num, memo[a])
         return num if den == g.one else g.div(num, den)
     if e.is_Pow:
         base, power = e.args
-        if power.is_Integer:
+        if isinstance(power, sp.Integer):
             return g.power(memo[base], int(power))
-        if power.is_Number:
+        if isinstance(power, sp.Number):
             return g.pow(memo[base], g.const(float(power)))
         return g.pow(memo[base], memo[power])
     func = e.func
@@ -104,29 +137,33 @@ def _build(graph, e, memo, handlers):
         return g.select(x, g.select(g.neg(x), g.zero, g.one), g.const(-1.0))
     if isinstance(e, sp.Piecewise):
         out = None
-        for expr, cond in reversed(e.args):
+        for expr, cond in reversed(_pieces(e)):
             c = _condition(g, cond, memo)
             if out is None:
                 if c is not True:
-                    raise Unsupported("a Piecewise must end with a condition that is always true")
+                    raise UnsupportedError("a Piecewise must end with a condition that is always true")
                 out = memo[expr]
             elif c is True:
                 out = memo[expr]
             elif c is not False:
                 out = g.select(c, memo[expr], out)
+        if out is None:
+            raise UnsupportedError("a Piecewise needs at least one piece")
         return out
     if _is_own_outlined(g, e):
-        step = int(e.args[0])
+        step = _step_of(e)
         names = g.input_names(step)
         args = [memo[a] for a in e.args[1:]]
-        if all(a == g.inputs[n] for n, a in zip(names, args)):
+        if all(a == g.inputs[n] for n, a in zip(names, args, strict=True)):
             return step
-        return g.substitute([step], dict(zip(names, args)))[0]
-    raise Unsupported(f"{type(e).__name__} cannot be put on a graph")
+        return g.substitute([step], dict(zip(names, args, strict=True)))[0]
+    raise UnsupportedError(f"{type(e).__name__} cannot be put on a graph")
 
 
-def record(graph, expr, symbols=None, handlers=None):
+def record(graph: Graph, expr: sp.Basic | float, symbols: Mapping[sp.Basic | str, int] | None = None,
+           handlers: Mapping[type[sp.Basic], Handler] | None = None) -> int:
     """Record ``expr`` on ``graph`` and return its step id (see :meth:`Graph.from_sympy`)."""
+    memo: MutableMapping[sp.Basic, int]
     if symbols is None and handlers is None:
         memo = graph._sympy
     else:
@@ -140,7 +177,7 @@ def record(graph, expr, symbols=None, handlers=None):
         if e in memo:
             stack.pop()
             continue
-        if e.is_Number or e.is_NumberSymbol:
+        if isinstance(e, sp.Expr) and (e.is_Number or e.is_NumberSymbol):
             memo[e] = graph.const(float(e))
         elif isinstance(e, sp.Symbol):
             memo[e] = graph.input(e.name)
@@ -155,22 +192,27 @@ def record(graph, expr, symbols=None, handlers=None):
     return memo[root]
 
 
-def outlined(graph, i, symbols=None):
+def _default_symbols(graph: Graph) -> dict[str, sp.Basic]:
+    return {n: graph.symbols.get(n) or sp.Symbol(n) for n in graph.inputs}
+
+
+def outlined(graph: Graph, i: int, symbols: Mapping[str, sp.Basic] | None = None) -> sp.Expr:
     """A SymPy expression for step ``i``, written around it instead of out of it."""
-    if symbols is None:
-        symbols = {n: graph.symbols.get(n) or sp.Symbol(n) for n in graph.inputs}
+    names = _default_symbols(graph) if symbols is None else symbols
     step = graph.steps[i]
     if step[0] == "const":
         v = step[1]
         return sp.Integer(int(v)) if v in (0.0, 1.0, -1.0) else sp.Float(v)
     if step[0] == "input":
-        return symbols[step[1]]
+        return _expr(names[step[1]])
     if step[0] == "neg":
-        return -outlined(graph, step[1], symbols)
+        return -outlined(graph, step[1], names)
     cls = graph._outlined_class
     if cls is None:
         cls = graph._outlined_class = type("Outlined", (Outlined,), {"graph": graph})
-    return cls(sp.Integer(i), *[symbols[n] for n in graph.input_names(i)])
+    # SymPy annotates calling a Function class as returning the class: it returns an
+    # expression, an instance of it.
+    return cast(sp.Expr, cls(sp.Integer(i), *[names[n] for n in graph.input_names(i)]))
 
 
 class Outlined(sp.Function):
@@ -185,69 +227,70 @@ class Outlined(sp.Function):
     substituted arguments substituted into it.
     """
 
-    graph = None
+    graph: Graph
 
-    def fdiff(self, argindex=1):
-        step = int(self.args[0])
+    def fdiff(self, argindex: int = 1) -> sp.Expr:
+        step = _step_of(self)
         names = self.graph.input_names(step)
         # Whatever has been substituted for the inputs carries over to the
         # derivative, so a second derivative after a substitution is not zero.
         return outlined(self.graph, self.graph.diff(step, names[argindex - 2]),
-                        dict(zip(names, self.args[1:])))
+                        dict(zip(names, self.args[1:], strict=True)))
 
-    def _eval_is_extended_real(self):
+    def _eval_is_extended_real(self) -> bool:
         return True
 
-    def _ccode(self, printer):
-        return f"{OUTLINED_PREFIX}{int(self.args[0])}"
+    def _ccode(self, printer: CodePrinter) -> str:
+        return f"{OUTLINED_PREFIX}{_step_of(self)}"
 
 
-def written_out(graph, i, symbols=None):
+def written_out(graph: Graph, i: int, symbols: Mapping[str, sp.Basic] | None = None) -> sp.Expr:
     """Step ``i`` as an ordinary SymPy expression (exponentially large for some graphs:
     for checks on small ones)."""
-    if symbols is None:
-        symbols = {n: graph.symbols.get(n) or sp.Symbol(n) for n in graph.inputs}
-    memo = {}
+    names = _default_symbols(graph) if symbols is None else symbols
+    memo: dict[int, sp.Expr] = {}
 
-    def get(k):
+    def get(k: int) -> sp.Expr:
         step = graph.steps[k]
         if step[0] == "const":
             v = step[1]
             return sp.Integer(int(v)) if v == int(v) and abs(v) < 2 ** 53 else sp.Float(v)
         if step[0] == "input":
-            return symbols[step[1]]
+            return _expr(names[step[1]])
         return memo[k]
 
     for k in graph.reachable([i]):
         step = graph.steps[k]
-        op = step[0]
-        if op == "call":
-            memo[k] = sp.Function(step[1].name)(*[get(a) for a in step[2:]])
+        if step[0] == "input" or step[0] == "const":
             continue
-        if op == "quad":
+        if step[0] == "call":
+            memo[k] = sp.Function(step[1].name)(*[get(a) for a in step[2]])
+            continue
+        if step[0] == "quad":
             _, var, nodes, weights, body = step
             x = get(var)
             expr = get(body)
             memo[k] = sp.Add(*[sp.Float(w) * expr.xreplace({x: sp.Float(n)})
-                               for n, w in zip(nodes, weights)])
+                               for n, w in zip(nodes, weights, strict=True)])
             continue
-        args = [get(a) for a in step[1:]]
-        if op == "add":
-            memo[k] = args[0] + args[1]
-        elif op == "sub":
-            memo[k] = args[0] - args[1]
-        elif op == "mul":
-            memo[k] = args[0] * args[1]
-        elif op == "div":
-            memo[k] = args[0] / args[1]
-        elif op == "neg":
-            memo[k] = -args[0]
-        elif op == "pow":
-            memo[k] = args[0] ** args[1]
-        elif op == "atan2":
-            memo[k] = sp.atan2(args[0], args[1])
-        elif op == "select":
-            memo[k] = sp.Piecewise((args[1], args[0] >= 0), (args[2], True))
-        else:
-            memo[k] = _TO_SYMPY[op](args[0])
+        if step[0] == "select":
+            memo[k] = sp.Piecewise((get(step[2]), get(step[1]) >= 0), (get(step[3]), True))
+            continue
+        if len(step) == 3:
+            op, a, b = step[0], get(step[1]), get(step[2])
+            if op == "add":
+                memo[k] = a + b
+            elif op == "sub":
+                memo[k] = a - b
+            elif op == "mul":
+                memo[k] = a * b
+            elif op == "div":
+                memo[k] = a / b
+            elif op == "pow":
+                memo[k] = a ** b
+            else:
+                memo[k] = sp.atan2(a, b)
+            continue
+        a = get(step[1])
+        memo[k] = -a if step[0] == "neg" else _TO_SYMPY[step[0]](a)
     return get(i)

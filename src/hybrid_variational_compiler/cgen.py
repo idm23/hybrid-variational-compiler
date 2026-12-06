@@ -18,16 +18,28 @@ The C depends only on ``<math.h>``.
 
 import heapq
 import math
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Literal, TypeAlias
 
-from hybrid_variational_compiler.graph import operands
+from hybrid_variational_compiler.graph import Graph, operands
 
 CHUNK = 500              # statements per generated helper function
 
 _INFIX = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
 _C_NAME = {"abs": "fabs"}
 
+#: One step of the C: ``("step", id)``.
+StepUnit: TypeAlias = tuple[Literal["step"], int]
+#: Quadratures sharing a loop: ``("loop", bound input, nodes, weights, members, inner)``.
+LoopUnit: TypeAlias = tuple[Literal["loop"], int, tuple[float, ...], tuple[float, ...], list[int], list[int]]
+Unit: TypeAlias = StepUnit | LoopUnit
+#: A C parameter: ``(c_type, name)``.
+Param: TypeAlias = tuple[str, str]
+#: The C text of a step's value.
+Namer: TypeAlias = Callable[[int], str]
 
-def literal(value):
+
+def literal(value: float) -> str:
     """A double as C text."""
     if math.isnan(value):
         return "NAN"
@@ -37,7 +49,7 @@ def literal(value):
     return text if value >= 0 else f"({text})"
 
 
-def operand(graph, i, names):
+def operand(graph: Graph, i: int, names: Mapping[str, str]) -> str:
     """The C text of step ``i`` as an operand: a constant, an input, or its local ``s<i>``."""
     step = graph.steps[i]
     if step[0] == "const":
@@ -47,24 +59,33 @@ def operand(graph, i, names):
     return f"s{i}"
 
 
-def statement(graph, k, operand):
-    """The C expression computing step ``k``, its operands named by ``operand(id)``."""
+def statement(graph: Graph, k: int, name: Namer) -> str:
+    """The C expression computing step ``k``, its operands named by ``name(id)``."""
     step = graph.steps[k]
-    op = step[0]
-    if op in _INFIX:
-        return f"{operand(step[1])} {_INFIX[op]} {operand(step[2])}"
-    if op == "neg":
-        return f"-{operand(step[1])}"
-    if op == "select":
-        return f"({operand(step[1])} >= 0.0 ? {operand(step[2])} : {operand(step[3])})"
-    if op == "call":
-        return f"{step[1].name}({', '.join(operand(a) for a in step[2:])})"
-    if op in ("pow", "atan2"):
-        return f"{op}({operand(step[1])}, {operand(step[2])})"
-    return f"{_C_NAME.get(op, op)}({operand(step[1])})"
+    if step[0] == "input" or step[0] == "const":
+        raise ValueError(f"step {k} is an input or a constant, not an operation")
+    if step[0] == "select":
+        return f"({name(step[1])} >= 0.0 ? {name(step[2])} : {name(step[3])})"
+    if step[0] == "call":
+        return f"{step[1].name}({', '.join(name(a) for a in step[2])})"
+    if step[0] == "quad":
+        raise ValueError(f"step {k} is a quadrature: its loop computes it")
+    if len(step) == 3:
+        op = step[0]
+        if op in _INFIX:
+            return f"{name(step[1])} {_INFIX[op]} {name(step[2])}"
+        return f"{op}({name(step[1])}, {name(step[2])})"
+    if step[0] == "neg":
+        return f"-{name(step[1])}"
+    return f"{_C_NAME.get(step[0], step[0])}({name(step[1])})"
 
 
-def _units(graph, steps, active):
+def _first(unit: Unit) -> int:
+    """The step a unit is ordered by: its own, or its first quadrature."""
+    return unit[1] if unit[0] == "step" else unit[4][0]
+
+
+def _units(graph: Graph, steps: Sequence[int], active: int) -> list[Unit]:
     """The ``steps`` (ascending) of one level of the C, as units in an order to evaluate
     them: ``("step", k)``, or ``("loop", v, nodes, weights, members, inner)`` for the
     quadratures ``members`` over the bound input ``v`` at the same nodes, whose bodies'
@@ -79,22 +100,26 @@ def _units(graph, steps, active):
     # A quadrature's depth is the longest chain of quadratures it needs, itself included.
     # Those over the same input and nodes at the same depth share a loop: none needs
     # another, and a loop only needs loops of smaller depth, so the loops order.
-    depth = {}
+    depth: dict[int, int] = {}
     for k in steps:
         d = max((depth.get(a, 0) for a in operands(graph.steps[k])), default=0)
         depth[k] = d + 1 if graph.steps[k][0] == "quad" else d
-    groups = {}
+    grouped: dict[tuple[int, tuple[float, ...], tuple[float, ...], int], list[int]] = {}
+    bodies: dict[int, int] = {}
     for k in quads:
-        groups.setdefault((*graph.steps[k][1:4], depth[k]), []).append(k)
-    groups = [(key[:3], members) for key, members in groups.items()]
+        _, v, nodes, weights, body = graph._quad_step(k)
+        grouped.setdefault((v, nodes, weights, depth[k]), []).append(k)
+        bodies[k] = body
     level_set, step_set = set(level), set(steps)
-    units, unit_of = [], {}
+    units: list[Unit] = []
+    unit_of: dict[int, int] = {}
     for k in level:
         if graph.steps[k][0] != "quad":
             unit_of[k] = len(units)
             units.append(("step", k))
-    for key, members in groups:
-        inner, stack = set(), [graph.steps[m][4] for m in members]
+    for (v, nodes, weights, _), members in grouped.items():
+        inner: set[int] = set()
+        stack = [bodies[m] for m in members]
         while stack:
             j = stack.pop()
             if j in inner or j in level_set or j not in step_set:
@@ -103,17 +128,17 @@ def _units(graph, steps, active):
             stack.extend(operands(graph.steps[j]))
         for m in members:
             unit_of[m] = len(units)
-        units.append(("loop", *key, members, sorted(inner)))
+        units.append(("loop", v, nodes, weights, members, sorted(inner)))
     # in an order to evaluate them, each as early as the steps' ids allow
-    users, count = [[] for _ in units], [0] * len(units)
+    users: list[list[int]] = [[] for _ in units]
+    count = [0] * len(units)
     for u, unit in enumerate(units):
         reads = (operands(graph.steps[unit[1]]) if unit[0] == "step"
                  else [a for j in unit[5] for a in operands(graph.steps[j])])
         for d in {unit_of[a] for a in reads if a in unit_of} - {u}:
             count[u] += 1
             users[d].append(u)
-    first = lambda u: units[u][1] if units[u][0] == "step" else units[u][4][0]
-    heap = [(first(u), u) for u in range(len(units)) if not count[u]]
+    heap = [(_first(units[u]), u) for u in range(len(units)) if not count[u]]
     heapq.heapify(heap)
     out = []
     while heap:
@@ -122,28 +147,38 @@ def _units(graph, steps, active):
         for w in users[u]:
             count[w] -= 1
             if not count[w]:
-                heapq.heappush(heap, (first(w), w))
+                heapq.heappush(heap, (_first(units[w]), w))
     if len(out) != len(units):
         raise RuntimeError("the loops of the quadratures do not order")
     return out
 
 
-def _size(unit):
+def _size(unit: Unit) -> int:
     return 1 if unit[0] == "step" else len(unit[4]) + len(unit[5])
 
 
-def _products(unit):
+def _products(unit: Unit) -> list[int]:
     return [unit[1]] if unit[0] == "step" else list(unit[4])
 
 
-def _reads(graph, unit):
+def _reads(graph: Graph, unit: Unit) -> list[int]:
     if unit[0] == "step":
         return list(operands(graph.steps[unit[1]]))
     inner = set(unit[5])
     return [a for j in unit[5] for a in operands(graph.steps[j]) if a not in inner]
 
 
-def _emit(graph, unit, name, assign, accumulate, indent, active, loops):
+def _local_assign(k: int, text: str) -> str:
+    return f"const double s{k} = {text};"
+
+
+def _local_sum(m: int) -> tuple[str, str]:
+    return f"double s{m} = 0.0;", f"s{m}"
+
+
+def _emit(graph: Graph, unit: Unit, name: Namer, assign: Callable[[int, str], str],
+          accumulate: Callable[[int], tuple[str, str]], indent: str, active: int,
+          loops: Mapping[int, str]) -> list[str]:
     """C lines for ``unit``. ``name(i)`` is the C text of step ``i``'s value at this
     level, ``assign(k, text)`` the statement defining step ``k`` there, and
     ``accumulate(m)`` the ``(declaration, lvalue)`` of quadrature ``m``'s sum."""
@@ -164,24 +199,24 @@ def _emit(graph, unit, name, assign, accumulate, indent, active, loops):
     lines.append(f"{indent}for (int i{u} = 0; i{u} < {n}; ++i{u}) {{")
     inside = indent + "    "
     lines.append(f"{inside}const double {loop_var} = qn{u}[i{u}];")
-    loops = {**loops, v: loop_var}
+    looped = {**loops, v: loop_var}
 
-    def local(i):
-        if i in loops:
-            return loops[i]
+    def local(i: int) -> str:
+        if i in looped:
+            return looped[i]
         return name(i)
 
     active = active | graph._bit[v]
     for sub in _units(graph, inner, active):
-        lines += _emit(graph, sub, local, lambda k, text: f"const double s{k} = {text};",
-                       lambda m: (f"double s{m} = 0.0;", f"s{m}"), inside, active, loops)
+        lines += _emit(graph, sub, local, _local_assign, _local_sum, inside, active, looped)
     for m in members:
-        lines.append(f"{inside}{sums[m]} += qw{u}[i{u}] * {local(graph.steps[m][4])};")
+        lines.append(f"{inside}{sums[m]} += qw{u}[i{u}] * {local(graph._quad_step(m)[4])};")
     lines.append(f"{indent}}}")
     return lines
 
 
-def block(graph, outputs, names, prefix, params, chunk=CHUNK):
+def block(graph: Graph, outputs: Iterable[int], names: Mapping[str, str], prefix: str,
+          params: Sequence[Param], chunk: int = CHUNK) -> tuple[list[str], list[str], Namer]:
     """C for ``outputs``: ``(helpers, lines, operand)``.
 
     ``lines`` go in the calling function and define what ``operand(step)`` names.
@@ -189,19 +224,21 @@ def block(graph, outputs, names, prefix, params, chunk=CHUNK):
     ``params``, a list of ``(c_type, name)``, which helpers receive too.
     ``prefix`` makes the helpers' names unique.
     """
-    order = graph.reachable(outputs)
-    wanted = set(int(o) for o in outputs)
+    wanted = {int(o) for o in outputs}
+    order = graph.reachable(wanted)
     units = _units(graph, order, 0)
-    local_sum = lambda m: (f"double s{m} = 0.0;", f"s{m}")
     if sum(_size(u) for u in units) <= chunk:
-        local = lambda i: operand(graph, i, names)
+
+        def local(i: int) -> str:
+            return operand(graph, i, names)
+
         lines = []
         for unit in units:
-            lines += _emit(graph, unit, local, lambda k, text: f"const double s{k} = {text};",
-                           local_sum, "    ", 0, {})
+            lines += _emit(graph, unit, local, _local_assign, _local_sum, "    ", 0, {})
         return [], lines, local
 
-    pieces, size = [[]], 0
+    pieces: list[list[Unit]] = [[]]
+    size = 0
     for unit in units:
         if size and size + _size(unit) > chunk:
             pieces.append([])
@@ -218,16 +255,16 @@ def block(graph, outputs, names, prefix, params, chunk=CHUNK):
                     shared.add(a)
     slot = {k: n for n, k in enumerate(sorted(shared))}
 
-    def within(i):
+    def within(i: int) -> str:
         return f"v_[{slot[i]}]" if i in slot else operand(graph, i, names)
 
-    def assign(k, text):
+    def assign(k: int, text: str) -> str:
         return f"v_[{slot[k]}] = {text};" if k in slot else f"const double s{k} = {text};"
 
-    def accumulate(m):
+    def accumulate(m: int) -> tuple[str, str]:
         if m in slot:
             return f"v_[{slot[m]}] = 0.0;", f"v_[{slot[m]}]"
-        return local_sum(m)
+        return _local_sum(m)
 
     signature = ", ".join([f"{t} {n}" for t, n in params] + ["double* restrict v_"])
     voids = " ".join(f"(void){n};" for _, n in params)
@@ -244,15 +281,15 @@ def block(graph, outputs, names, prefix, params, chunk=CHUNK):
     return helpers, lines, within
 
 
-def function(graph, name, params, names, outputs, *, chunk=CHUNK, returns="int",
-             static=False):
+def function(graph: Graph, name: str, params: Sequence[Param], names: Mapping[str, str],
+             outputs: Sequence[tuple[str, int]], *, chunk: int = CHUNK, returns: str = "int",
+             static: bool = False) -> str:
     """A C function ``name(params)`` assigning each ``(lvalue, step)`` of ``outputs``.
 
     ``params`` is a list of ``(c_type, name)`` and ``names`` maps the graph's
     input names to C text over them (``{"x": "y[0]"}``). It returns 0.
     """
-    helpers, lines, local = block(graph, [s for _, s in outputs], names, f"{name}_h", params,
-                                  chunk)
+    helpers, lines, local = block(graph, [s for _, s in outputs], names, f"{name}_h", params, chunk)
     head = ("static " if static else "") + f"{returns} {name}(" + ", ".join(
         f"{t} {n}" for t, n in params) + ")"
     body = [head + " {"]
@@ -260,13 +297,15 @@ def function(graph, name, params, names, outputs, *, chunk=CHUNK, returns="int",
     body += lines
     body += [f"    {lhs} = {local(int(s))};" for lhs, s in outputs]
     body += ["    return 0;", "}"]
-    return "\n\n".join(helpers + ["\n".join(body)])
+    return "\n\n".join([*helpers, "\n".join(body)])
 
 
-def extern_sources(graph, outputs):
+def extern_sources(graph: Graph, outputs: Iterable[int]) -> list[str]:
     """The C definitions of the externs ``outputs`` call, each once, in a stable order:
     the C they share first (each text once), then their own."""
-    seen, shared, own = set(), [], []
+    seen: set[str] = set()
+    shared: list[str] = []
+    own: list[str] = []
     for k in graph.reachable(outputs):
         step = graph.steps[k]
         if step[0] == "call" and step[1].name not in seen:
