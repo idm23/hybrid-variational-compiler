@@ -205,4 +205,4 @@ def test_a_system_with_averaged_rates(tmp_path: Path) -> None:
     assert kern.jacobian(0.0, np.array([2.0]), p) == pytest.approx(np.array([[-0.3 * 1.125]]), rel=1e-14)
     assert kern.dfdp(0.0, np.array([2.0]), p) == pytest.approx(np.array([[-2.0 * 1.125, -0.3 * 2.0 * 0.5]]), rel=1e-13)
     out = kern.propagate(0.0, np.array([2.0]), 3.0, p, rtol=1e-12, atol=1e-14)
-    assert out["x"] == pytest.approx([2.0 * math.exp(-0.3 * 1.125 * 3.0)], rel=1e-10)
+    assert out.x == pytest.approx([2.0 * math.exp(-0.3 * 1.125 * 3.0)], rel=1e-10)

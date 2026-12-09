@@ -174,8 +174,8 @@ def time_propagation(tr: Transfer, route: GraphRoute, point: dict[str, float], d
         t0 = time.perf_counter()
         r = k.propagate(0.0, z0, 10.0, pv, stm=stm, rtol=1e-10, atol=1e-12)
         dt = time.perf_counter() - t0
-        logger.info("propagate 10 time units%s: %.1f ms, %d evaluations, status %d",
-                    " with the 14 x 14 STM" if stm else "", 1e3 * dt, r["nfev"], r["status"])
+        logger.info("propagate 10 time units%s: %.1f ms, %d evaluations: %s",
+                    " with the 14 x 14 STM" if stm else "", 1e3 * dt, r.nfev, r.message)
 
 
 def compare_with_sympy(tr: Transfer, route: GraphRoute, points: Sequence[dict[str, float]]) -> None:
