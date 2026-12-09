@@ -6,6 +6,14 @@ Do not edit: regenerate with ``System.compile``.
 
 import numpy as np
 
+from hybrid_variational_compiler.results import (
+    FailureReason,
+    PropagationFailure,
+    PropagationSuccess,
+    Stop,
+    Variations,
+)
+
 from libc.string cimport memcpy
 
 from fast_numerical_integration.integrators cimport (
@@ -296,11 +304,11 @@ def propagate(double t0, x0, double t1, params=None, mode=None, *, stm=False,
     sensitivities ``Psi = dx(t)/dp`` by the saltation matrix. The
     sensitivities get their own tolerances (default: the state's).
 
-    Returns a dict: ``t`` (the final time), ``x``, ``mode``, ``Phi`` (NX x NX, or
-    None), ``Psi`` (NX x NP, or None), ``event_t`` and ``event_k`` (the events
-    in order), ``status`` (0 finished, 1 ended by a terminal event, -1 failed,
-    -2 too many events, -3 Zeno, -10 a jump undefined at a tangential
-    crossing) and ``nfev``.
+    Returns a :data:`~hybrid_variational_compiler.results.PropagationResult`: a
+    ``PropagationSuccess`` (``t``, the final time, ``x``, ``mode``, ``event_t`` and
+    ``event_k``, the events in order, ``nfev``, ``stop``, and with ``stm`` or
+    ``sensitivities`` the ``variations`` ``Phi`` and ``Psi``), or a
+    ``PropagationFailure`` with the state reached and the ``reason``.
 
     ``event_detection="interior"`` also looks for guard crossings at ``n_interior``
     points inside each step (pairs of crossings within one step). With
@@ -385,18 +393,23 @@ def propagate(double t0, x0, double t1, params=None, mode=None, *, stm=False,
         raise RuntimeError(f"integration failed (FNI code {rc})")
     status = STATUS_JUMP_FAILED if ctx.jump_failed else st.status
     n_ev = min(ctx.n_ev, max_events + 1)
-    Phi = Psi = None
+    x_out, mode_out = yout[:NX].copy(), mode_arr[:NM].copy()
+    event_t, event_k = ev_t[:n_ev].copy(), ev_k[:n_ev].astype(np.intp)
+    if status < 0:
+        return PropagationFailure(reason=FailureReason(status), t=st.t_final, x=x_out, mode=mode_out,
+                                  event_t=event_t, event_k=event_k, nfev=st.nfev)
+    variations = None
     if do_stm:
         Phi = np.zeros(NX * NX)
         Phi[idx] = yout[NX:NX + NPHI]
-        Phi = Phi.reshape(NX, NX)
-    if with_p:
-        Psi = yout[NX + NPHI:NX + NPHI + NX * NP].reshape(NX, NP).copy()
-    elif sensitivities:
-        Psi = np.zeros((NX, 0))
-    return {"t": st.t_final, "x": yout[:NX].copy(), "mode": mode_arr[:NM].copy(), "Phi": Phi,
-            "Psi": Psi, "event_t": ev_t[:n_ev].copy(), "event_k": ev_k[:n_ev].astype(np.intp),
-            "status": status, "nfev": st.nfev}
+        Psi = None
+        if with_p:
+            Psi = yout[NX + NPHI:NX + NPHI + NX * NP].reshape(NX, NP).copy()
+        elif sensitivities:
+            Psi = np.zeros((NX, 0))
+        variations = Variations(Phi=Phi.reshape(NX, NX), Psi=Psi)
+    return PropagationSuccess(t=st.t_final, x=x_out, mode=mode_out, event_t=event_t, event_k=event_k,
+                              nfev=st.nfev, stop=Stop(status), variations=variations)
 
 
 cdef class Dynamics(OdeSystem):
