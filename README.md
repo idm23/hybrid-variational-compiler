@@ -108,18 +108,24 @@ code generation currently spends 84 s, 64 s of it in `diff`, before compiling.
 ```python
 import sympy as sp
 from hybrid_variational_compiler import Event, System
+from hybrid_variational_compiler.results import PropagationFailure, PropagationSuccess, Variations
 
 t, h, v, g, e = sp.symbols("t h v g e", real=True)
 ball = System.from_sympy(t, [h, v], [v, -g], params=[g, e],
                          events=[Event(h, reset=[h, -e * v])])
 k = ball.compile()                            # C kernels + Cython, cached
 r = k.propagate(0.0, [1.0, 0.0], 2.0, [9.81, 0.8], stm=True, sensitivities=True)
-r["x"], r["Phi"], r["Psi"], r["event_t"]      # state, dx/dx0, dx/dp, impact times
+match r:                                      # a PropagationSuccess or a PropagationFailure
+    case PropagationSuccess(variations=Variations(Phi=phi, Psi=psi)):
+        r.x, phi, psi, r.event_t              # state, dx/dx0, dx/dp, impact times
+    case PropagationFailure():
+        r.reason, r.message                   # e.g. FailureReason.EVENT_LIMIT
 ```
 
 A `System` has states, parameters, mode flags (inputs that are 0 or 1) and
 rates. An `Event` fires where its guard crosses zero. It can jump the state by
-a reset map, set a mode flag by the direction of the crossing, and end the
+a reset map, set a mode flag by the direction of the crossing (a `ModeFlag`:
+the flag's index and the direction that sets it), and end the
 integration. `compile()` generates C for the rates, `df/dx`, `df/dp`, `df/dt`,
 `vjp`, `jvp`, the guards and their gradients, and the resets and their
 Jacobians. It then integrates everything with FNI in one GIL-free hybrid

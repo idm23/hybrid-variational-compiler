@@ -57,21 +57,28 @@ def _id(graph: Graph, x: Expression) -> int:
     raise TypeError(f"expected a step id or a Node, not {type(x).__name__}")
 
 
+@dataclass(frozen=True)
+class ModeFlag:
+    """The mode flag an event sets: flag ``index`` becomes 1 when the guard crosses in
+    the direction ``on_when`` (-1: decreasing, +1: increasing), and 0 when it crosses
+    the other way."""
+
+    index: int
+    on_when: int = -1
+
+
 @dataclass
 class Event:
     """Where ``guard`` crosses zero.
 
     ``reset`` is the state after the event (one step per state), or None to
-    keep it. ``flag`` is the index of the mode flag the event sets: to 1 when the
-    guard crosses in the direction ``on_when`` (-1: decreasing, +1: increasing)
-    and to 0 when it crosses the other way; None leaves the mode alone. A
-    ``terminal`` event ends the integration (after its reset).
+    keep it. ``flag`` is the mode flag the event sets, or None to leave the mode
+    alone. A ``terminal`` event ends the integration (after its reset).
     """
 
     guard: Expression
     reset: Sequence[Expression] | None = None
-    flag: int | None = None
-    on_when: int = -1
+    flag: ModeFlag | None = None
     terminal: bool = False
     name: str | None = None
 
@@ -105,11 +112,11 @@ class System:
             reset = None if e.reset is None else [_id(g, r) for r in e.reset]
             if reset is not None and len(reset) != len(self.states):
                 raise ValueError(f"a reset map needs {len(self.states)} steps, not {len(reset)}")
-            if e.flag is not None and not 0 <= e.flag < len(self.modes):
-                raise ValueError(f"flag {e.flag} is not a mode flag")
-            if e.on_when not in (-1, 1):
+            if e.flag is not None and not 0 <= e.flag.index < len(self.modes):
+                raise ValueError(f"flag {e.flag.index} is not a mode flag")
+            if e.flag is not None and e.flag.on_when not in (-1, 1):
                 raise ValueError("on_when is -1 (decreasing) or +1 (increasing)")
-            self.events.append(Event(_id(g, e.guard), reset, e.flag, e.on_when, bool(e.terminal), e.name))
+            self.events.append(Event(_id(g, e.guard), reset, e.flag, bool(e.terminal), e.name))
         allowed = set(names)
         for i in [*self.rates, *self.guards(), *(r for k in range(len(self.events)) for r in self.resets(k))]:
             extra = set(g.input_names(i)) - allowed
@@ -138,7 +145,7 @@ class System:
         evs = []
         for e in events:
             evs.append(Event(rec(e.guard), None if e.reset is None else [rec(r) for r in e.reset],
-                             e.flag, e.on_when, e.terminal, e.name))
+                             e.flag, e.terminal, e.name))
         return cls(g, [s.name for s in states], [rec(r) for r in rates],
                    [s.name for s in params], [s.name for s in modes], evs, time.name, name)
 
@@ -177,7 +184,7 @@ class System:
             if e.reset is not None:
                 changed |= g.structure(reset, self.states).any(axis=1) | depends.any(axis=1)
             if e.flag is not None:
-                changed |= mode_rows[e.flag]
+                changed |= mode_rows[e.flag.index]
             cols = g.structure([guards[k]], self.states)[0]
             edges[np.ix_(changed, cols)] = True
         reach = edges

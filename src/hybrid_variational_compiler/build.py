@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping
 from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol, TypedDict, cast
+from typing import Protocol, cast
 
 import fast_numerical_integration
 import numpy as np
@@ -37,6 +37,7 @@ from fast_numerical_integration.integrators import OdeSystem
 
 from hybrid_variational_compiler.graph import FloatArray
 from hybrid_variational_compiler.kernels import c_identifier, generate
+from hybrid_variational_compiler.results import PropagationResult
 from hybrid_variational_compiler.system import System
 
 logger = logging.getLogger(__name__)
@@ -93,20 +94,6 @@ class BuildError(RuntimeError):
     """The generated kernels failed to compile; the message holds the build log."""
 
 
-class Propagated(TypedDict):
-    """What :meth:`KernelModule.propagate` returns."""
-
-    t: float
-    x: FloatArray
-    mode: FloatArray
-    Phi: FloatArray | None
-    Psi: FloatArray | None
-    event_t: FloatArray
-    event_k: npt.NDArray[np.intp]
-    status: int
-    nfev: int
-
-
 class KernelModule(Protocol):
     """The compiled module of a system's kernels (``wrapper_template.pyx``)."""
 
@@ -158,7 +145,7 @@ class KernelModule(Protocol):
                   stm_rtol: float | None = None, stm_atol: float | None = None, max_events: int = 10000,
                   first_step: float | None = None, max_step: float | None = None,
                   event_detection: str = "endpoints", n_interior: int = 4,
-                  step_to_event: bool = False) -> Propagated: ...
+                  step_to_event: bool = False) -> PropagationResult: ...
 
 
 def cache_root() -> Path:
