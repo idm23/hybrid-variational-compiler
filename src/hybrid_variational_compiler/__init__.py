@@ -47,10 +47,10 @@ from hybrid_variational_compiler.graph import (
     where,
 )
 from hybrid_variational_compiler.symbolic import Outlined
-from hybrid_variational_compiler.system import Event, System
+from hybrid_variational_compiler.system import Event, ModeFlag, System
 
 __version__ = _version("hybrid-variational-compiler")
 
-__all__ = ["Event", "Extern", "Graph", "Node", "Outlined", "System", "Unsupported", "UnsupportedError", "acos",
-           "asin", "atan", "atan2", "cos", "cosh", "exp", "gauss_legendre", "log", "maximum", "minimum",
+__all__ = ["Event", "Extern", "Graph", "ModeFlag", "Node", "Outlined", "System", "Unsupported", "UnsupportedError",
+           "acos", "asin", "atan", "atan2", "cos", "cosh", "exp", "gauss_legendre", "log", "maximum", "minimum",
            "periodic_nodes", "quadrature", "sin", "sinh", "sqrt", "tan", "tanh", "where"]

@@ -142,8 +142,9 @@ def generate(system: System, ident: str) -> tuple[str, str, str, dict[str, int]]
                    dispatch("reset", ", double* xr", ", xr"),
                    dispatch("reset_jac", ", double* Rx, double* Rt, double* Rp", ", Rx, Rt, Rp")]
 
-    flags = [-1 if e.flag is None else e.flag for e in system.events]
-    on_when = [e.on_when for e in system.events]
+    # The C table: no flag is -1 (and its on_when, -1, is never read).
+    flags = [-1 if e.flag is None else e.flag.index for e in system.events]
+    on_when = [-1 if e.flag is None else e.flag.on_when for e in system.events]
     terminal = [int(e.terminal) for e in system.events]
     info_sig = f"int {prefix}event_info(int k, int* flag, int* on_when, int* terminal)"
     info = "\n".join([_table(f"{prefix}ev_flag", flags), _table(f"{prefix}ev_on_when", on_when),
