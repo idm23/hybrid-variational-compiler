@@ -78,11 +78,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+      # With the rewrite extra: egglog on 3.14, nothing on 3.11 (its tests skip there).
       - name: Install the wheel with its dependencies from PyPI
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --upgrade pip
-          "$RUNNER_TEMP/venv/bin/python" -m pip install "$(ls dist/*.whl)" pytest scipy
+          "$RUNNER_TEMP/venv/bin/python" -m pip install "$(ls dist/*.whl)[rewrite]" pytest scipy
       - name: Run the tests against the installed package
         run: |
           # Remove the sources so only the installed wheel can be imported.
