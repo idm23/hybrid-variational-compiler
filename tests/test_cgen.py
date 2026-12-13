@@ -15,6 +15,7 @@ import pytest
 import hybrid_variational_compiler as hvc
 from hybrid_variational_compiler import Extern, Graph, cgen
 from hybrid_variational_compiler.graph import FloatArray
+from hybrid_variational_compiler.rewrite import Rewriter, Rewritten, available
 
 CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
 pytestmark = pytest.mark.skipif(CC is None, reason="no C compiler")
@@ -104,3 +105,24 @@ def test_shared_c_is_emitted_once_before_the_externs(tmp_path: Path) -> None:
     params = [("const double*", "x"), ("double*", "out")]
     source = "\n\n".join([*sources, cgen.function(g, "f", params, {"x": "x[0]"}, [("out[0]", out)])])
     assert compile_function(tmp_path, source)([1.5], 1) == pytest.approx([7.5])
+
+
+@pytest.mark.skipif(not available(), reason="egglog is not installed (Python 3.12 or later)")
+def test_rewritten_c_matches_the_graph(tmp_path: Path) -> None:
+
+    g = Graph()
+    a, b, c = g.vars("a b c")
+    outs = [(a * b + a * c).id, (hvc.sin(a) * b - hvc.sin(a) * c).id,
+            (hvc.exp(b) / (1 + c ** 2) - hvc.log(b)).id, hvc.where(a - b, a * a, b).id]
+    names = {"a": "x[0]", "b": "x[1]", "c": "x[2]"}
+    params = [("const double*", "x"), ("double*", "out")]
+    rewriter = Rewriter()
+    source = cgen.function(g, "f", params, names, [(f"out[{k}]", s) for k, s in enumerate(outs)],
+                           rewriter=rewriter)
+    assert any(isinstance(r, Rewritten) for _, r in rewriter.done.values())
+    f = compile_function(tmp_path, source)
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        p = rng.uniform([-1, 0.2, -1], [1, 2, 1])
+        want = np.array(g.evaluate(outs, dict(zip("abc", p, strict=True))), dtype=float)
+        assert f(p, len(outs)) == pytest.approx(want, rel=1e-12, abs=1e-13)
