@@ -19,9 +19,12 @@ The C depends only on ``<math.h>``.
 import heapq
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from hybrid_variational_compiler.graph import Graph, operands
+
+if TYPE_CHECKING:
+    from hybrid_variational_compiler.rewrite import Rewriter
 
 CHUNK = 500              # statements per generated helper function
 
@@ -216,15 +219,37 @@ def _emit(graph: Graph, unit: Unit, name: Namer, assign: Callable[[int, str], st
 
 
 def block(graph: Graph, outputs: Iterable[int], names: Mapping[str, str], prefix: str,
-          params: Sequence[Param], chunk: int = CHUNK) -> tuple[list[str], list[str], Namer]:
+          params: Sequence[Param], chunk: int = CHUNK,
+          rewriter: "Rewriter | None" = None) -> tuple[list[str], list[str], Namer]:
     """C for ``outputs``: ``(helpers, lines, operand)``.
 
     ``lines`` go in the calling function and define what ``operand(step)`` names.
     ``names`` maps input names to C text over the calling function's parameters
     ``params``, a list of ``(c_type, name)``, which helpers receive too.
-    ``prefix`` makes the helpers' names unique.
+    ``prefix`` makes the helpers' names unique. With a ``rewriter``
+    (:class:`~hybrid_variational_compiler.rewrite.Rewriter`), the C computes the
+    outputs by the cheaper program it finds, if it finds one; ``operand`` still takes
+    the outputs' steps in ``graph``.
     """
     wanted = {int(o) for o in outputs}
+    if rewriter is not None:
+        from hybrid_variational_compiler.rewrite import Rewritten
+
+        result = rewriter(graph, wanted)
+        if isinstance(result, Rewritten):
+            helpers, lines, inner = _block(result.graph, set(result.outputs.values()), names, prefix,
+                                           params, chunk)
+            outputs_of = result.outputs
+
+            def operand_of(i: int) -> str:
+                return inner(outputs_of[i])
+
+            return helpers, lines, operand_of
+    return _block(graph, wanted, names, prefix, params, chunk)
+
+
+def _block(graph: Graph, wanted: set[int], names: Mapping[str, str], prefix: str,
+           params: Sequence[Param], chunk: int) -> tuple[list[str], list[str], Namer]:
     order = graph.reachable(wanted)
     units = _units(graph, order, 0)
     if sum(_size(u) for u in units) <= chunk:
@@ -283,13 +308,13 @@ def block(graph: Graph, outputs: Iterable[int], names: Mapping[str, str], prefix
 
 def function(graph: Graph, name: str, params: Sequence[Param], names: Mapping[str, str],
              outputs: Sequence[tuple[str, int]], *, chunk: int = CHUNK, returns: str = "int",
-             static: bool = False) -> str:
+             static: bool = False, rewriter: "Rewriter | None" = None) -> str:
     """A C function ``name(params)`` assigning each ``(lvalue, step)`` of ``outputs``.
 
     ``params`` is a list of ``(c_type, name)`` and ``names`` maps the graph's
     input names to C text over them (``{"x": "y[0]"}``). It returns 0.
     """
-    helpers, lines, local = block(graph, [s for _, s in outputs], names, f"{name}_h", params, chunk)
+    helpers, lines, local = block(graph, [s for _, s in outputs], names, f"{name}_h", params, chunk, rewriter)
     head = ("static " if static else "") + f"{returns} {name}(" + ", ".join(
         f"{t} {n}" for t, n in params) + ")"
     body = [head + " {"]

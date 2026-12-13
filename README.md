@@ -80,6 +80,14 @@ g.evaluate([f.id, dfdx, *grad], {"x": 0.3, "y": 1.7})
   `to_sympy` writes a small step out.
 - **C.** `cgen.function` prints a graph as a C99 function, cut into helpers
   when it is long.
+- **Cheaper C.** With the `rewrite` extra (egglog, Python 3.12 or later),
+  `cgen.function(..., rewriter=Rewriter())` prints the cheapest program that
+  equality saturation finds for the same outputs (factoring, distributing, signs
+  and divisions), checked numerically against the graph and kept only if it costs
+  fewer flops. On auto-optimal-control's six-joint arm the kernels have 40% fewer
+  flops and evaluate 16% faster. It takes minutes on large graphs, so cache what it
+  prints. On Python 3.11 the extra installs nothing, `rewrite.available()` is false
+  and the C is printed as it is.
 
 ### The costate equations as reverse passes
 
@@ -199,6 +207,10 @@ cd hybrid-variational-compiler
 uv sync
 uv run pytest
 ```
+
+From PyPI, `pip install hybrid-variational-compiler`, or
+`pip install "hybrid-variational-compiler[rewrite]"` for the rewrites (which need
+Python 3.12 or later: on 3.11 the extra adds nothing).
 
 CI also runs `uv run ruff check .` and `uv run pyright` (with `uv sync --group bench`,
 so the benchmarks' imports resolve). Every function is annotated (never with `Any`),
