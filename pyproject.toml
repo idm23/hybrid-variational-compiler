@@ -35,8 +35,14 @@ Homepage = "https://github.com/idm23/hybrid-variational-compiler"
 Repository = "https://github.com/idm23/hybrid-variational-compiler"
 Issues = "https://github.com/idm23/hybrid-variational-compiler/issues"
 
+[project.optional-dependencies]
+# hybrid_variational_compiler.rewrite: cheaper C by equality saturation. egglog's
+# wheels start at Python 3.12: on 3.11 the extra installs nothing and nothing is
+# rewritten (rewrite.available() is false).
+rewrite = ["egglog>=14; python_version >= '3.12'"]
+
 [dependency-groups]
-dev = ["pyright>=1.1.390", "pytest>=8.0", "ruff>=0.9", "scipy>=1.13"]
+dev = ["egglog>=14; python_version >= '3.12'", "pyright>=1.1.390", "pytest>=8.0", "ruff>=0.9", "scipy>=1.13"]
 # benchmarks/: orbital dynamics to compile (analytical-astro-prop).
 bench = ["analytical-astro-prop>=0.1.0"]
 
