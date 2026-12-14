@@ -94,6 +94,25 @@ def test_nothing_to_rewrite() -> None:
 
 
 @needs_egglog
+def test_a_deeply_shared_program_is_extracted_without_unsharing() -> None:
+    """Each maximum reads its operand twice: 60 steps of it are a tree of about 4**60
+    steps. The extracted term was once printed as that tree, which ran out of memory."""
+    g = Graph()
+    a, b, c = g.vars("a b c")
+    m = a
+    for _ in range(60):
+        m = hvc.maximum(m * b + m * c, a)
+    ids = [m.id]
+    result = rewrite(g, ids, RewriteSettings())
+    assert isinstance(result, Rewritten)
+    new_ids = [result.outputs[i] for i in ids]
+    assert cost(result.graph, new_ids) < cost(g, ids)
+    v = values(g)
+    for x, y in zip(g.evaluate(ids, v), result.graph.evaluate(new_ids, v), strict=True):
+        assert np.allclose(x, y, rtol=1e-12)
+
+
+@needs_egglog
 def test_a_rewriter_remembers() -> None:
     g = Graph()
     a, b, c = g.vars("a b c")
