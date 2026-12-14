@@ -356,6 +356,26 @@ def _size(egraph: "bindings.EGraph") -> int:
     return sum(n for o in out if isinstance(o, bindings.PrintAllFunctionsSize) for _, n in o.sizes)
 
 
+def _extract(egraph: "bindings.EGraph") -> "bindings.ExtractBest":
+    """The cheapest term of ``$root``, by tree extraction: the cheapest node of each
+    e-class, its children's costs summed as if unshared. The termdag still shares
+    every e-class it chooses. (egglog's greedy DAG extractor takes memory that grows
+    with the square of the e-graph.)
+
+    The command is built, not parsed. The text ``(extract $root 0)`` parses to
+    egglog-experimental's extract, which prints the term it finds as a tree: a
+    shared term only a few thousand steps long can be ``10**15`` steps as a tree,
+    and printing it ran out of memory (the full-force raise's zonal-mean target,
+    1,851 steps with 776 selects). egglog's own extract finds the same term without
+    printing it."""
+    from egglog import bindings
+
+    span = bindings.PanicSpan()
+    root = bindings.Var(span, "$root")
+    out = egraph.run_program(bindings.Extract(span, root, bindings.Lit(span, bindings.Int(0))))
+    return next(o for o in out if isinstance(o, bindings.ExtractBest))
+
+
 def _pass(graph: Graph, outputs: Sequence[int], settings: RewriteSettings) -> tuple[Graph, list[int], PassReport]:
     """One pass: ``outputs`` of ``graph`` through a fresh e-graph."""
     from egglog import bindings
@@ -375,10 +395,7 @@ def _pass(graph: Graph, outputs: Sequence[int], settings: RewriteSettings) -> tu
             break
         egraph.parse_and_run_program("(run alg 1)")
         sizes.append(_size(egraph))
-    # Tree extraction: the cheapest node of each e-class, its children's costs summed
-    # as if unshared. The termdag still shares every e-class it chooses, and egglog's
-    # greedy DAG extractor takes memory that grows with the square of the e-graph.
-    best = next(o for o in egraph.parse_and_run_program("(extract $root 0)") if isinstance(o, bindings.ExtractBest))
+    best = _extract(egraph)
     constants = [0.0] * len(odd)
     for value, i in odd.items():
         constants[i] = value
