@@ -42,14 +42,16 @@ import numpy as np
 import numpy.typing as npt
 
 from hybrid_variational_compiler.program import arithmetic, derivatives, evaluation
+from hybrid_variational_compiler.program.memos import DerivativeMemo, SympyMemo
 from hybrid_variational_compiler.program.nodes import Node
 from hybrid_variational_compiler.program.operations import FloatArray, Numeric, UnsupportedError
-from hybrid_variational_compiler.program.steps import Step, operands
+from hybrid_variational_compiler.program.steps import operands
+from hybrid_variational_compiler.program.tape import Tape
 
 if TYPE_CHECKING:
     import sympy as sp
 
-    from hybrid_variational_compiler.symbolic import Handler, Outlined
+    from hybrid_variational_compiler.symbolic import Handler
 
 #: ``FloatArray``, ``Numeric`` and ``UnsupportedError`` are part of this module's interface.
 __all__ = ["FloatArray", "Graph", "Numeric", "UnsupportedError"]
@@ -59,17 +61,12 @@ class Graph:
     """Steps of a straight-line program over named inputs."""
 
     def __init__(self) -> None:
-        self.steps: list[Step] = []       # ("input", name), ("const", value), (op, *ids), ...
-        self._ids: dict[Step, int] = {}  # step -> id, so equal steps are merged
-        self._depends: list[int] = []     # id -> bitmask of the inputs it depends on
-        self.inputs: dict[str, int] = {}  # name -> id
-        self._bit: dict[int, int] = {}    # input id -> bit
+        self.tape = Tape()
+        self.steps = self.tape.steps      # ("input", name), ("const", value), (op, *ids), ...
+        self.inputs = self.tape.inputs    # name -> id
         self.symbols: dict[str, sp.Symbol] = {}  # input name -> the SymPy symbol it was recorded from
-        self._sympy: dict[sp.Basic, int] = {}    # SymPy node -> id
-        self._grad: dict[int, dict[int, int]] = {}  # input id -> {step id -> id of its derivative}
-        self._partials: dict[int, list[int]] = {}   # call step id -> its partials' ids
-        self._bound = 0                   # bits of the inputs that quadratures bind
-        self._outlined_class: type[Outlined] | None = None
+        self.derived = DerivativeMemo()
+        self.sympy = SympyMemo()
         self.zero = self.const(0.0)
         self.one = self.const(1.0)
 
@@ -80,21 +77,6 @@ class Graph:
         return f"<Graph: {len(self.steps)} steps, {len(self.inputs)} inputs>"
 
     # ------------------------------------------------------------------ recording
-
-    def _record(self, step: Step, depends: int) -> int:
-        i = self._ids.get(step)
-        if i is None:
-            i = len(self.steps)
-            self.steps.append(step)
-            self._ids[step] = i
-            self._depends.append(depends)
-        return i
-
-    def _dep(self, *ids: int) -> int:
-        out = 0
-        for i in ids:
-            out |= self._depends[i]
-        return out
 
     def const(self, value: float) -> int:
         """Record a constant.
@@ -109,7 +91,7 @@ class Graph:
         int
             Its step; equal constants share one.
         """
-        return self._record(("const", float(value)), 0)
+        return self.tape.record(("const", float(value)))
 
     def input(self, name: str) -> int:
         """The input of a given name, recorded the first time it is asked for.
@@ -124,12 +106,7 @@ class Graph:
         int
             Its step.
         """
-        i = self.inputs.get(name)
-        if i is None:
-            i = self._record(("input", name), 1 << len(self.inputs))
-            self.inputs[name] = i
-            self._bit[i] = 1 << (len(self.inputs) - 1)
-        return i
+        return self.tape.record(("input", name))
 
     def lift(self, x: "Node | float") -> int:
         """A step id for a node or a number.
@@ -186,7 +163,7 @@ class Graph:
         bool
             False also when the graph has no such input.
         """
-        return name in self.inputs and bool(self._depends[i] & self._bit[self.inputs[name]])
+        return bool(self.tape.dependencies[i] & self.tape.bits([name]))
 
     def input_names(self, i: int) -> list[str]:
         """The inputs a step depends on.
@@ -201,7 +178,7 @@ class Graph:
         list[str]
             Their names, in the order they were first seen.
         """
-        return [n for n, k in self.inputs.items() if self._depends[i] & self._bit[k]]
+        return [n for n, k in self.inputs.items() if self.tape.dependencies[i] & self.tape.bit(k)]
 
     # ------------------------------------------------------------------ arithmetic
 
@@ -343,11 +320,9 @@ class Graph:
         """
         out = np.zeros((len(outputs), len(wrt)), dtype=bool)
         for j, name in enumerate(wrt):
-            if name not in self.inputs:
-                continue
-            bit = self._bit[self.inputs[name]]
+            bit = self.tape.bits([name])
             for i, o in enumerate(outputs):
-                out[i, j] = bool(self._depends[o] & bit)
+                out[i, j] = bool(self.tape.dependencies[o] & bit)
         return out
 
     # ------------------------------------------------------------------ derivatives

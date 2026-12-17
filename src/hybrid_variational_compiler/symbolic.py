@@ -183,7 +183,7 @@ def record(graph: Graph, expr: sp.Basic | float, symbols: Mapping[sp.Basic | str
     """
     memo: MutableMapping[sp.Basic, int]
     if symbols is None and handlers is None:
-        memo = graph._sympy
+        memo = graph.sympy.steps
     else:
         memo = {}
         for s, i in (symbols or {}).items():
@@ -240,9 +240,9 @@ def outlined(graph: Graph, i: int, symbols: Mapping[str, sp.Basic] | None = None
         return _expr(names[step[1]])
     if step[0] == "neg":
         return -outlined(graph, step[1], names)
-    cls = graph._outlined_class
+    cls = graph.sympy.outlined
     if cls is None:
-        cls = graph._outlined_class = type("Outlined", (Outlined,), {"graph": graph})
+        cls = graph.sympy.outlined = type("Outlined", (Outlined,), {"graph": graph})
     # SymPy annotates calling a Function class as returning the class: it returns an
     # expression, an instance of it.
     return cast(sp.Expr, cls(sp.Integer(i), *[names[n] for n in graph.input_names(i)]))

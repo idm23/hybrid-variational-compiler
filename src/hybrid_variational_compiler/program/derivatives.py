@@ -38,7 +38,7 @@ def partials_of(graph: "Graph", k: int) -> list[int]:
     ValueError
         If step ``k`` is not a call, or its extern gives the wrong number of partials.
     """
-    p = graph._partials.get(k)
+    p = graph.derived.partials.get(k)
     if p is None:
         step = graph.steps[k]
         if step[0] != "call":
@@ -46,7 +46,7 @@ def partials_of(graph: "Graph", k: int) -> list[int]:
         p = [int(i) for i in step[1].partials(graph, list(step[2]))]
         if len(p) != step[1].arity:
             raise ValueError(f"{step[1].name}: partials must give one step per argument")
-        graph._partials[k] = p
+        graph.derived.partials[k] = p
     return p
 
 
@@ -195,7 +195,7 @@ def pullback(graph: "Graph", k: int, a: int) -> list[tuple[int, int]]:
     if step[0] == "pow":
         y = step[2]
         pushes = [(x, graph.mul(a, graph.mul(y, graph.pow(x, graph.sub(y, graph.one)))))]
-        if graph._depends[y]:
+        if graph.tape.dependencies[y]:
             pushes.append((y, graph.mul(a, graph.mul(graph.unary("log", x), k))))
         return pushes
     op = step[0]
@@ -251,17 +251,17 @@ def quadrature_pullback(graph: "Graph", k: int, a: int) -> list[tuple[int, int]]
         Pairs of a step outside the body and its share.
     """
     _, v, nodes, weights, body = quadrature_step(graph, k)
-    bit = graph._bit[v]
+    bit = graph.tape.bit(v)
     inside = {body: a}
     outside: dict[int, int] = {}
-    for j in reversed([j for j in graph.reachable([body]) if graph._depends[j] & bit]):
+    for j in reversed([j for j in graph.reachable([body]) if graph.tape.dependencies[j] & bit]):
         c = inside.get(j)
         if c is None or c == graph.zero:
             continue
         for arg, share in pullback(graph, j, c):
-            if share == graph.zero or not graph._depends[arg]:
+            if share == graph.zero or not graph.tape.dependencies[arg]:
                 continue
-            if graph._depends[arg] & bit:
+            if graph.tape.dependencies[arg] & bit:
                 if graph.steps[arg][0] != "input":          # not the bound input itself
                     inside[arg] = graph.add(inside[arg], share) if arg in inside else share
             else:
@@ -292,10 +292,10 @@ def diff(graph: "Graph", i: int, name: str) -> int:
     if not graph.depends_on(i, name):
         return graph.zero
     var = graph.inputs[name]
-    grad = graph._grad.setdefault(var, {})
+    grad = graph.derived.along.setdefault(var, {})
     if i in grad:
         return grad[i]
-    bit = graph._bit[var]
+    bit = graph.tape.bit(var)
     stack = [i]
     while stack:
         k = stack[-1]
@@ -303,11 +303,11 @@ def diff(graph: "Graph", i: int, name: str) -> int:
             stack.pop()
             continue
         args = operands(graph.steps[k])
-        missing = [a for a in args if graph._depends[a] & bit and a not in grad]
+        missing = [a for a in args if graph.tape.dependencies[a] & bit and a not in grad]
         if missing:
             stack.extend(missing)
             continue
-        d = {a: grad[a] if graph._depends[a] & bit else graph.zero for a in args}
+        d = {a: grad[a] if graph.tape.dependencies[a] & bit else graph.zero for a in args}
         grad[k] = tangent(graph, k, var, d)
         stack.pop()
     return grad[i]
@@ -332,15 +332,12 @@ def jvp(graph: "Graph", outputs: Iterable[int], tangents: Mapping[str, int]) -> 
     list[int]
         One step per output.
     """
-    bits = 0
-    for name in tangents:
-        if name in graph.inputs:
-            bits |= graph._bit[graph.inputs[name]]
+    bits = graph.tape.bits(tangents)
     seen: dict[int, int] = {}
     out = []
     for output in outputs:
         i = int(output)
-        if not graph._depends[i] & bits:
+        if not graph.tape.dependencies[i] & bits:
             out.append(graph.zero)
             continue
         stack = [i]
@@ -355,11 +352,11 @@ def jvp(graph: "Graph", outputs: Iterable[int], tangents: Mapping[str, int]) -> 
                 stack.pop()
                 continue
             args = operands(step)
-            missing = [a for a in args if graph._depends[a] & bits and a not in seen]
+            missing = [a for a in args if graph.tape.dependencies[a] & bits and a not in seen]
             if missing:
                 stack.extend(missing)
                 continue
-            d = {a: seen[a] if graph._depends[a] & bits else graph.zero for a in args}
+            d = {a: seen[a] if graph.tape.dependencies[a] & bits else graph.zero for a in args}
             seen[k] = tangent(graph, k, -1, d)
             stack.pop()
         out.append(seen[i])
@@ -421,7 +418,7 @@ def vjp(graph: "Graph", outputs: Sequence[int], cotangents: Sequence[int], wrt: 
         if graph.steps[k][0] in ("input", "const"):
             continue
         for arg, share in pullback(graph, k, a):
-            if graph._depends[arg] and share != graph.zero:
+            if graph.tape.dependencies[arg] and share != graph.zero:
                 adjoint[arg] = graph.add(adjoint[arg], share) if arg in adjoint else share
     return [adjoint.get(graph.inputs[n], graph.zero) if n in graph.inputs else graph.zero
             for n in wrt]

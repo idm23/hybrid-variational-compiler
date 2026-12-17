@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from hybrid_variational_compiler.graph import Graph
 from hybrid_variational_compiler.program.steps import operands, quadrature_step
+from hybrid_variational_compiler.program.tape import Program, Steps
 
 if TYPE_CHECKING:
     from hybrid_variational_compiler.rewrite import Rewriter
@@ -64,12 +65,12 @@ def literal(value: float) -> str:
     return text if value >= 0 else f"({text})"
 
 
-def operand(graph: Graph, i: int, names: Mapping[str, str]) -> str:
+def operand(graph: Steps, i: int, names: Mapping[str, str]) -> str:
     """The C text of step ``i`` as an operand: a constant, an input, or its local ``s<i>``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Steps
         The graph the step is on.
     i : int
         The step.
@@ -89,12 +90,12 @@ def operand(graph: Graph, i: int, names: Mapping[str, str]) -> str:
     return f"s{i}"
 
 
-def statement(graph: Graph, k: int, name: Namer) -> str:
+def statement(graph: Steps, k: int, name: Namer) -> str:
     """The C expression computing step ``k``, its operands named by ``name(id)``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Steps
         The graph the step is on.
     k : int
         The step, an operation.
@@ -135,14 +136,14 @@ def _first(unit: Unit) -> int:
     return unit[1] if unit[0] == "step" else unit[4][0]
 
 
-def _units(graph: Graph, steps: Sequence[int], active: int) -> list[Unit]:
+def _units(graph: Program, steps: Sequence[int], active: int) -> list[Unit]:
     """The ``steps`` (ascending) of one level of the C, as units in an order to evaluate
     them: ``("step", k)``, or ``("loop", v, nodes, weights, members, inner)`` for the
     quadratures ``members`` over the bound input ``v`` at the same nodes, whose bodies'
     steps that depend on a bound input not yet looped over (``inner``) are computed
     once per node. ``active`` holds the bits of the inputs bound by enclosing loops."""
-    dep = graph._depends
-    inactive = graph._bound & ~active
+    dep = graph.tape.dependencies
+    inactive = graph.tape.bound & ~active
     level = [k for k in steps if not dep[k] & inactive]
     quads = [k for k in level if graph.steps[k][0] == "quad"]
     if not quads:
@@ -211,7 +212,7 @@ def _products(unit: Unit) -> list[int]:
     return [unit[1]] if unit[0] == "step" else list(unit[4])
 
 
-def _reads(graph: Graph, unit: Unit) -> list[int]:
+def _reads(graph: Steps, unit: Unit) -> list[int]:
     if unit[0] == "step":
         return list(operands(graph.steps[unit[1]]))
     inner = set(unit[5])
@@ -226,7 +227,7 @@ def _local_sum(m: int) -> tuple[str, str]:
     return f"double s{m} = 0.0;", f"s{m}"
 
 
-def _emit(graph: Graph, unit: Unit, name: Namer, assign: Callable[[int, str], str],
+def _emit(graph: Program, unit: Unit, name: Namer, assign: Callable[[int, str], str],
           accumulate: Callable[[int], tuple[str, str]], indent: str, active: int,
           loops: Mapping[int, str]) -> list[str]:
     """C lines for ``unit``. ``name(i)`` is the C text of step ``i``'s value at this
@@ -256,7 +257,7 @@ def _emit(graph: Graph, unit: Unit, name: Namer, assign: Callable[[int, str], st
             return looped[i]
         return name(i)
 
-    active = active | graph._bit[v]
+    active = active | graph.tape.bit(v)
     for sub in _units(graph, inner, active):
         lines += _emit(graph, sub, local, _local_assign, _local_sum, inside, active, looped)
     for m in members:
@@ -412,12 +413,12 @@ def function(graph: Graph, name: str, params: Sequence[Param], names: Mapping[st
     return "\n\n".join([*helpers, "\n".join(body)])
 
 
-def extern_sources(graph: Graph, outputs: Iterable[int]) -> list[str]:
+def extern_sources(graph: Program, outputs: Iterable[int]) -> list[str]:
     """The C definitions of the externs that outputs call, each once, in a stable order.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Program
         The graph the outputs are on.
     outputs : Iterable[int]
         Steps whose externs are wanted.

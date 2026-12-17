@@ -6,7 +6,7 @@ from hybrid_variational_compiler.program.nodes import Extern
 from hybrid_variational_compiler.program.operations import BinaryOp, UnaryOp
 
 if TYPE_CHECKING:
-    from hybrid_variational_compiler.graph import Graph
+    from hybrid_variational_compiler.program.tape import Steps
 
 InputStep: TypeAlias = tuple[Literal["input"], str]
 ConstStep: TypeAlias = tuple[Literal["const"], float]
@@ -43,12 +43,12 @@ def operands(step: Step) -> tuple[int, ...]:
     return step[1:]
 
 
-def quadrature_step(graph: "Graph", k: int) -> QuadStep:
+def quadrature_step(graph: "Steps", k: int) -> QuadStep:
     """A step known to be a quadrature, with its fields typed as one.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Steps
         The graph the step is on.
     k : int
         The quadrature's step.

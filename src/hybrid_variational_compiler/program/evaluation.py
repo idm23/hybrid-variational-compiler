@@ -5,18 +5,15 @@
 """
 
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING
 
 import numpy as np
 
 from hybrid_variational_compiler.program.arithmetic import record_quadrature
 from hybrid_variational_compiler.program.operations import NUMPY, Numeric
-
-if TYPE_CHECKING:
-    from hybrid_variational_compiler.graph import Graph
+from hybrid_variational_compiler.program.tape import Program, Recorder
 
 
-def substitute(graph: "Graph", outputs: Iterable[int], mapping: Mapping[str, int]) -> list[int]:
+def substitute(graph: Recorder, outputs: Iterable[int], mapping: Mapping[str, int]) -> list[int]:
     """Record ``outputs`` again with inputs replaced.
 
     The steps go through the builders again, so constants fold and
@@ -24,7 +21,7 @@ def substitute(graph: "Graph", outputs: Iterable[int], mapping: Mapping[str, int
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     outputs : Iterable[int]
         Steps to rewrite.
@@ -42,11 +39,9 @@ def substitute(graph: "Graph", outputs: Iterable[int], mapping: Mapping[str, int
         If ``mapping`` replaces an input that a quadrature binds.
     """
     ids = [int(o) for o in outputs]
-    replaced = {graph.inputs[n]: int(s) for n, s in mapping.items() if n in graph.inputs}
-    bits = 0
-    for i in replaced:
-        bits |= graph._bit[i]
-    if bits & graph._bound:
+    replaced = {graph.tape.inputs[n]: int(s) for n, s in mapping.items() if n in graph.tape.inputs}
+    bits = graph.tape.bits(mapping)
+    if bits & graph.tape.bound:
         raise ValueError("an input bound by a quadrature cannot be substituted")
     new = dict(replaced)
 
@@ -54,7 +49,7 @@ def substitute(graph: "Graph", outputs: Iterable[int], mapping: Mapping[str, int
         return new.get(i, i)
 
     for k in graph.reachable(ids):
-        if not graph._depends[k] & bits:
+        if not graph.tape.dependencies[k] & bits:
             continue
         step = graph.steps[k]
         if step[0] == "input" or step[0] == "const":
@@ -72,12 +67,12 @@ def substitute(graph: "Graph", outputs: Iterable[int], mapping: Mapping[str, int
     return [get(o) for o in ids]
 
 
-def evaluate(graph: "Graph", outputs: Iterable[int], values: Mapping[str, Numeric]) -> list[Numeric]:
+def evaluate(graph: Program, outputs: Iterable[int], values: Mapping[str, Numeric]) -> list[Numeric]:
     """The values of ``outputs`` at given inputs.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Program
         The graph to run.
     outputs : Iterable[int]
         Steps to evaluate.
@@ -92,13 +87,13 @@ def evaluate(graph: "Graph", outputs: Iterable[int], values: Mapping[str, Numeri
     return evaluate_with(graph, outputs, values, {})
 
 
-def evaluate_with(graph: "Graph", outputs: Iterable[int], values: Mapping[str, Numeric],
+def evaluate_with(graph: Program, outputs: Iterable[int], values: Mapping[str, Numeric],
               known: Mapping[int, Numeric]) -> list[Numeric]:
     """Evaluate ``outputs`` when some steps are already known, as inside a quadrature's body.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Program
         The graph to run.
     outputs : Iterable[int]
         Steps to evaluate.
@@ -114,10 +109,8 @@ def evaluate_with(graph: "Graph", outputs: Iterable[int], values: Mapping[str, N
     """
     ids = [int(i) for i in outputs]
     v = dict(known)
-    unbound = 0                 # bound inputs without a value: their steps wait
-    for name, i in graph.inputs.items():
-        if graph._bit[i] & graph._bound and name not in values:
-            unbound |= graph._bit[i]
+    # Bound inputs without a value: their steps wait.
+    unbound = graph.tape.bound & graph.tape.bits(n for n in graph.tape.inputs if n not in values)
 
     def get(i: int) -> Numeric:
         step = graph.steps[i]
@@ -129,7 +122,7 @@ def evaluate_with(graph: "Graph", outputs: Iterable[int], values: Mapping[str, N
 
     with np.errstate(all="ignore"):
         for k in graph.reachable(ids):
-            if k in v or graph._depends[k] & unbound:
+            if k in v or graph.tape.dependencies[k] & unbound:
                 continue
             step = graph.steps[k]
             if step[0] == "input" or step[0] == "const":

@@ -6,21 +6,18 @@ Operands and results are step ids.
 
 import math
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
 
 from hybrid_variational_compiler.program.nodes import Extern
 from hybrid_variational_compiler.program.operations import FOLD, BinaryOp, UnaryOp, UnsupportedError
-
-if TYPE_CHECKING:
-    from hybrid_variational_compiler.graph import Graph
+from hybrid_variational_compiler.program.tape import Recorder
 
 
-def add(graph: "Graph", a: int, b: int) -> int:
+def add(graph: Recorder, a: int, b: int) -> int:
     """Record ``a + b``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         First term.
@@ -48,15 +45,15 @@ def add(graph: "Graph", a: int, b: int) -> int:
         return graph.sub(b, sa[1])
     if a > b:
         a, b = b, a
-    return graph._record(("add", a, b), graph._dep(a, b))
+    return graph.tape.record(("add", a, b))
 
 
-def neg(graph: "Graph", a: int) -> int:
+def neg(graph: Recorder, a: int) -> int:
     """Record ``-a``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         The step to negate.
@@ -72,15 +69,15 @@ def neg(graph: "Graph", a: int) -> int:
     step = graph.steps[a]
     if step[0] == "neg":
         return step[1]
-    return graph._record(("neg", a), graph._depends[a])
+    return graph.tape.record(("neg", a))
 
 
-def sub(graph: "Graph", a: int, b: int) -> int:
+def sub(graph: Recorder, a: int, b: int) -> int:
     """Record ``a - b``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         The step to subtract from.
@@ -108,15 +105,15 @@ def sub(graph: "Graph", a: int, b: int) -> int:
         return graph.neg(graph.add(sa[1], b))
     if a > b:              # a - b and b - a are one step, negated
         return graph.neg(graph.sub(b, a))
-    return graph._record(("sub", a, b), graph._dep(a, b))
+    return graph.tape.record(("sub", a, b))
 
 
-def mul(graph: "Graph", a: int, b: int) -> int:
+def mul(graph: Recorder, a: int, b: int) -> int:
     """Record ``a * b``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         First factor.
@@ -152,15 +149,15 @@ def mul(graph: "Graph", a: int, b: int) -> int:
         return graph.neg(graph.mul(a, graph.const(-y)))
     if a > b:
         a, b = b, a
-    return graph._record(("mul", a, b), graph._dep(a, b))
+    return graph.tape.record(("mul", a, b))
 
 
-def div(graph: "Graph", a: int, b: int) -> int:
+def div(graph: Recorder, a: int, b: int) -> int:
     """Record ``a / b``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         Numerator.
@@ -182,15 +179,15 @@ def div(graph: "Graph", a: int, b: int) -> int:
         return graph.neg(graph.div(sa[1], b))
     if sb[0] == "neg":
         return graph.neg(graph.div(a, sb[1]))
-    return graph._record(("div", a, b), graph._dep(a, b))
+    return graph.tape.record(("div", a, b))
 
 
-def unary(graph: "Graph", op: UnaryOp, a: int) -> int:
+def unary(graph: Recorder, op: UnaryOp, a: int) -> int:
     """Record a unary operation.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     op : UnaryOp
         The operation's name.
@@ -219,15 +216,15 @@ def unary(graph: "Graph", op: UnaryOp, a: int) -> int:
             pass                       # outside the domain: keep it as a step
     if op == "abs" and graph.steps[a][0] in ("abs", "sqrt", "exp"):
         return a
-    return graph._record((op, a), graph._depends[a])
+    return graph.tape.record((op, a))
 
 
-def binary(graph: "Graph", op: BinaryOp, a: int, b: int) -> int:
+def binary(graph: Recorder, op: BinaryOp, a: int, b: int) -> int:
     """Record the binary operation ``op`` of steps ``a`` and ``b``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     op : BinaryOp
         The operation's name.
@@ -254,12 +251,12 @@ def binary(graph: "Graph", op: BinaryOp, a: int, b: int) -> int:
     return graph.atan2(a, b)
 
 
-def sqrt(graph: "Graph", a: int) -> int:
+def sqrt(graph: Recorder, a: int) -> int:
     """Record the square root of ``a``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         The radicand.
@@ -272,12 +269,12 @@ def sqrt(graph: "Graph", a: int) -> int:
     return graph.unary("sqrt", a)
 
 
-def power(graph: "Graph", a: int, k: int) -> int:
+def power(graph: Recorder, a: int, k: int) -> int:
     """Record ``a ** k`` for an integer ``k``, as multiplications.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         The base.
@@ -302,12 +299,12 @@ def power(graph: "Graph", a: int, k: int) -> int:
     return out
 
 
-def pow(graph: "Graph", a: int, b: int) -> int:
+def pow(graph: Recorder, a: int, b: int) -> int:
     """Record ``a ** b``. A constant integer or half-integer ``b`` becomes multiplications and a square root.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         The base.
@@ -332,15 +329,15 @@ def pow(graph: "Graph", a: int, b: int) -> int:
             return graph.const(x ** y)
         except (ZeroDivisionError, OverflowError):
             pass
-    return graph._record(("pow", a, b), graph._dep(a, b))
+    return graph.tape.record(("pow", a, b))
 
 
-def atan2(graph: "Graph", y: int, x: int) -> int:
+def atan2(graph: Recorder, y: int, x: int) -> int:
     """Record the angle of the point ``(x, y)``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     y : int
         Ordinate.
@@ -355,15 +352,15 @@ def atan2(graph: "Graph", y: int, x: int) -> int:
     u, v = graph.value(y), graph.value(x)
     if u is not None and v is not None:
         return graph.const(math.atan2(u, v))
-    return graph._record(("atan2", y, x), graph._dep(y, x))
+    return graph.tape.record(("atan2", y, x))
 
 
-def select(graph: "Graph", c: int, a: int, b: int) -> int:
+def select(graph: Recorder, c: int, a: int, b: int) -> int:
     """Record ``a`` where ``c >= 0``, else ``b``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     c : int
         The condition, true where it is not negative.
@@ -382,15 +379,15 @@ def select(graph: "Graph", c: int, a: int, b: int) -> int:
         return a if x >= 0.0 else b
     if a == b:
         return a
-    return graph._record(("select", c, a, b), graph._dep(c, a, b))
+    return graph.tape.record(("select", c, a, b))
 
 
-def minimum(graph: "Graph", a: int, b: int) -> int:
+def minimum(graph: Recorder, a: int, b: int) -> int:
     """Record the smaller of two steps.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         First step.
@@ -405,12 +402,12 @@ def minimum(graph: "Graph", a: int, b: int) -> int:
     return a if a == b else graph.select(graph.sub(a, b), b, a)
 
 
-def maximum(graph: "Graph", a: int, b: int) -> int:
+def maximum(graph: Recorder, a: int, b: int) -> int:
     """Record the larger of two steps.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     a : int
         First step.
@@ -425,12 +422,12 @@ def maximum(graph: "Graph", a: int, b: int) -> int:
     return a if a == b else graph.select(graph.sub(a, b), a, b)
 
 
-def call(graph: "Graph", fn: Extern, args: Iterable[int]) -> int:
+def call(graph: Recorder, fn: Extern, args: Iterable[int]) -> int:
     """Record a call of the :class:`~hybrid_variational_compiler.program.nodes.Extern` ``fn``.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     fn : Extern
         The function to call.
@@ -450,10 +447,10 @@ def call(graph: "Graph", fn: Extern, args: Iterable[int]) -> int:
     ids = tuple(int(a) for a in args)
     if len(ids) != fn.arity:
         raise ValueError(f"{fn.name} takes {fn.arity} arguments, not {len(ids)}")
-    return graph._record(("call", fn, ids), graph._dep(*ids))
+    return graph.tape.record(("call", fn, ids))
 
 
-def quadrature(graph: "Graph", body: int, var: str, nodes: Iterable[float], weights: Iterable[float]) -> int:
+def quadrature(graph: Recorder, body: int, var: str, nodes: Iterable[float], weights: Iterable[float]) -> int:
     """Record ``sum_k weights[k] * body`` with the input ``var`` at ``nodes[k]``.
 
     ``var`` is bound by the quadrature: the step depends on the body's other
@@ -462,7 +459,7 @@ def quadrature(graph: "Graph", body: int, var: str, nodes: Iterable[float], weig
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     body : int
         The step to sum.
@@ -490,12 +487,12 @@ def quadrature(graph: "Graph", body: int, var: str, nodes: Iterable[float], weig
     return record_quadrature(graph, int(body), graph.input(var), xs, ws)
 
 
-def record_quadrature(graph: "Graph", body: int, v: int, nodes: tuple[float, ...], weights: tuple[float, ...]) -> int:
+def record_quadrature(graph: Recorder, body: int, v: int, nodes: tuple[float, ...], weights: tuple[float, ...]) -> int:
     """Record a quadrature whose nodes and weights are already tuples.
 
     Parameters
     ----------
-    graph : Graph
+    graph : Recorder
         The graph to record on.
     body : int
         The step to sum.
@@ -511,8 +508,7 @@ def record_quadrature(graph: "Graph", body: int, v: int, nodes: tuple[float, ...
     int
         The quadrature's step, or the body times the weights' sum when it does not depend on ``v``.
     """
-    bit = graph._bit[v]
-    graph._bound |= bit
-    if not graph._depends[body] & bit:
+    bit = graph.tape.bind(v)
+    if not graph.tape.dependencies[body] & bit:
         return graph.mul(graph.const(math.fsum(weights)), body)
-    return graph._record(("quad", v, nodes, weights, body), graph._depends[body] & ~bit)
+    return graph.tape.record(("quad", v, nodes, weights, body))
