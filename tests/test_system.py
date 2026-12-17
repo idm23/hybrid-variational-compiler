@@ -27,6 +27,7 @@ RTOL, ATOL = 1e-12, 1e-14
 
 @pytest.fixture(scope="module")
 def cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A kernel cache shared by this module's tests."""
     return tmp_path_factory.mktemp("hvc-cache")
 
 
@@ -40,6 +41,7 @@ def pendulum() -> System:
 
 
 def ball(terminal: bool = False) -> System:
+    """A bouncing ball that loses speed at each bounce, or stops at the first when ``terminal``."""
     h, v, g, e = sp.symbols("h v g e", real=True)
     return System.from_sympy(t, [h, v], [v, -g], params=[g, e],
                              events=[Event(h, reset=[h, -e * v], terminal=terminal)],
@@ -63,6 +65,7 @@ def oscillators() -> System:
 
 
 def fd_jacobian(fn: Callable[[FloatArray], npt.ArrayLike], x0: npt.ArrayLike, h: float = 1e-6) -> FloatArray:
+    """Central-difference Jacobian of ``fn`` at ``x0``, one row per output."""
     x = np.asarray(x0, dtype=float)
     cols = []
     for j in range(len(x)):
@@ -75,6 +78,7 @@ def fd_jacobian(fn: Callable[[FloatArray], npt.ArrayLike], x0: npt.ArrayLike, h:
 def check_sensitivities(k: Kernels, t0: float, x0: Sequence[float], t1: float, p: Sequence[float],
                         mode: Sequence[float] | None = None,
                         rtol: float = 2e-5) -> tuple[PropagationSuccess, Variations]:
+    """Propagate with the STM and parameter sensitivities, check both against differences and return them."""
     r = k.propagate(t0, x0, t1, p, mode, stm=True, sensitivities=True, rtol=RTOL, atol=ATOL)
     assert isinstance(r, PropagationSuccess) and r.stop is Stop.FINISHED
     assert r.variations is not None
@@ -104,6 +108,7 @@ def check_kernels_at(k: Kernels, tt: float, x: FloatArray, p: FloatArray, w: Flo
 
 
 def test_kernels_against_finite_differences(cache: Path) -> None:
+    """Every compiled kernel matches differences of the rates, and resets match their closed form."""
     k = pendulum().compile(cache_dir=cache)
     rng = np.random.default_rng(0)
     for _ in range(3):
@@ -118,6 +123,7 @@ def test_kernels_against_finite_differences(cache: Path) -> None:
 
 
 def test_propagation_matches_scipy(cache: Path) -> None:
+    """A propagation ends where SciPy's does, with its guard crossings recorded."""
     k = pendulum().compile(cache_dir=cache)
     p = [0.3, 1.5, 0.4]
     r = k.propagate(0.0, [1.0, 0.0], 6.0, p, rtol=RTOL, atol=ATOL)
@@ -132,11 +138,13 @@ def test_propagation_matches_scipy(cache: Path) -> None:
 
 
 def test_stm_and_sensitivities_of_a_smooth_flow(cache: Path) -> None:
+    """Without jumps, the STM and the sensitivities match differences."""
     k = pendulum().compile(cache_dir=cache)
     check_sensitivities(k, 0.0, [1.0, 0.2], 4.0, [0.3, 1.5, 0.4])
 
 
 def test_sparse_stm_holds_only_what_it_can(cache: Path) -> None:
+    """Independent subsystems store only their own blocks of the STM."""
     sys_ = oscillators()
     k = sys_.compile(cache_dir=cache)
     assert k.module.SPARSE_STM and k.module.N_PHI == 8
@@ -146,6 +154,7 @@ def test_sparse_stm_holds_only_what_it_can(cache: Path) -> None:
 
 
 def test_bouncing_ball_resets_and_its_sensitivities_jump(cache: Path) -> None:
+    """Bounces happen at their closed-form times and the sensitivities stay right across them."""
     k = ball().compile(cache_dir=cache)
     g, e = 9.81, 0.8
     r, _ = check_sensitivities(k, 0.0, [1.0, 0.0], 2.0, [g, e])
@@ -156,6 +165,7 @@ def test_bouncing_ball_resets_and_its_sensitivities_jump(cache: Path) -> None:
 
 
 def test_a_terminal_event_ends_the_integration(cache: Path) -> None:
+    """A terminal event stops at the crossing, after its reset."""
     k = ball(terminal=True).compile(cache_dir=cache)
     r = k.propagate(0.0, [2.0, 1.0], 10.0, [9.81, 0.5], stm=True)
     t_hit = (1.0 + np.sqrt(1.0 + 2 * 9.81 * 2.0)) / 9.81
@@ -177,6 +187,7 @@ def test_mode_flags_follow_the_crossing_and_the_stm_jumps(cache: Path) -> None:
 
 
 def test_dynamics_plugs_into_fni(cache: Path) -> None:
+    """The compiled dynamics also run under FNI's own ``solve_ivp``."""
     from fast_numerical_integration.integrators import solve_ivp
     k = pendulum().compile(cache_dir=cache)
     p = [0.3, 1.5, 0.4]
@@ -187,6 +198,7 @@ def test_dynamics_plugs_into_fni(cache: Path) -> None:
 
 
 def test_builds_are_cached(cache: Path) -> None:
+    """A second compile of the same system loads the first one's module."""
     pendulum().compile(cache_dir=cache)
     start = time.perf_counter()
     k = pendulum().compile(cache_dir=cache)

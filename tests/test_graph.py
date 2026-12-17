@@ -59,6 +59,7 @@ UNARY = [  # (function, NumPy, a point inside its domain)
 @pytest.mark.parametrize("fn, ref, x0", UNARY)
 def test_unary_values_and_derivatives(fn: Callable[[Node], Node], ref: Callable[[float], float],
                                       x0: float) -> None:
+    """Each unary function matches its reference, and its derivatives match differences."""
     g = Graph()
     x, y = g.vars("x y")
     f = fn(x * y)                       # composed, so the chain rule is exercised
@@ -82,6 +83,7 @@ def test_unary_values_and_derivatives(fn: Callable[[Node], Node], ref: Callable[
 ])
 def test_binary_values_and_derivatives(build: Callable[[Node, Node], Node],
                                        ref: Callable[[float, float], Numeric]) -> None:
+    """Each binary function matches its reference, and its derivatives match differences."""
     g = Graph()
     x, y = g.vars("x y")
     f = build(x, y)
@@ -91,6 +93,7 @@ def test_binary_values_and_derivatives(build: Callable[[Node, Node], Node],
 
 
 def test_equal_steps_merge_and_constants_fold() -> None:
+    """Recording the same value twice gives one step, and arithmetic on constants gives a constant."""
     g = Graph()
     x, y = g.vars("x y")
     assert (x * y).id == (y * x).id
@@ -109,6 +112,7 @@ def test_equal_steps_merge_and_constants_fold() -> None:
 
 
 def test_numbers_are_constants_not_step_ids() -> None:
+    """A plain integer passed to a function is a number, not the step of that id."""
     g = Graph()
     x, _ = g.vars("x y")
     f = hvc.where(x, 2, 0) + hvc.atan2(1, x)
@@ -116,6 +120,7 @@ def test_numbers_are_constants_not_step_ids() -> None:
 
 
 def test_evaluate_broadcasts_over_arrays() -> None:
+    """One evaluation over arrays gives the value at every point."""
     g = Graph()
     x, y = g.vars("x y")
     f = hvc.where(x - y, hvc.sin(x), y * y)
@@ -125,6 +130,7 @@ def test_evaluate_broadcasts_over_arrays() -> None:
 
 
 def test_jacobian_modes_agree_and_skip_structural_zeros() -> None:
+    """Forward, reverse and automatic Jacobians agree, with zeros outside the structure."""
     g = Graph()
     x = g.vars("x0 x1 x2 x3")
     outs = [x[0] * x[1], hvc.sin(x[1]) + x[2] ** 2, hvc.exp(x[0] - x[3]), x[2] / x[3]]
@@ -148,6 +154,7 @@ def test_jacobian_modes_agree_and_skip_structural_zeros() -> None:
 
 
 def test_vjp_is_the_transposed_jacobian_times_the_cotangents() -> None:
+    """One reverse pass equals the Jacobian transposed times the cotangents."""
     g = Graph()
     x = g.vars("a b c")
     w = g.vars("wa wb")
@@ -161,6 +168,7 @@ def test_vjp_is_the_transposed_jacobian_times_the_cotangents() -> None:
 
 
 def test_second_derivatives() -> None:
+    """Derivatives differentiate again, in either mode."""
     g = Graph()
     x, y = g.vars("x y")
     f = (hvc.sin(x * y) + x ** 3 * hvc.exp(y)).id
@@ -172,6 +180,7 @@ def test_second_derivatives() -> None:
 
 
 def test_substitution_composes_and_differentiates_by_the_chain_rule() -> None:
+    """Substituting a law for an input gives the composition and its total derivative."""
     g = Graph()
     x, u = g.vars("x u")
     f = (x * hvc.sin(u) + u ** 2).id
@@ -197,6 +206,7 @@ EXP_TIMES = Extern("exp_times", 2, lambda a, b: a * np.exp(b), _exp_times)
 
 
 def test_externs_evaluate_and_differentiate_through_their_partials() -> None:
+    """An extern's partials give its first and second derivatives."""
     g = Graph()
     x, y = g.vars("x y")
     f = EXP_TIMES(x * x, hvc.sin(y)) + y
@@ -230,6 +240,7 @@ def test_a_recursion_differentiates_at_the_size_of_its_graph() -> None:
 
 
 def test_nodes_of_different_graphs_do_not_mix() -> None:
+    """Combining nodes of two graphs raises."""
     a, b = Graph().var("x"), Graph().var("x")
     with pytest.raises(ValueError):
         _ = a + b

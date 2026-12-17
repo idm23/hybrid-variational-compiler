@@ -133,8 +133,32 @@ class System:
                    params: Sequence[sp.Symbol] = (), modes: Sequence[sp.Symbol] = (),
                    events: Sequence[Event] = (), name: str = "system",
                    handlers: "Mapping[type[sp.Basic], Handler] | None" = None) -> "System":
-        """A system from SymPy symbols and expressions; an event's ``guard`` and
-        ``reset`` may be SymPy expressions too."""
+        """A system from SymPy symbols and expressions.
+
+        Parameters
+        ----------
+        time : sp.Symbol
+            The time's symbol.
+        states : Sequence[sp.Symbol]
+            The states' symbols.
+        rates : Sequence[sp.Basic]
+            One rate per state.
+        params : Sequence[sp.Symbol], default ()
+            The parameters' symbols.
+        modes : Sequence[sp.Symbol], default ()
+            The mode flags' symbols.
+        events : Sequence[Event], default ()
+            Events, whose guards and resets may be SymPy expressions too.
+        name : str, default 'system'
+            The system's name, which the compiled kernels carry.
+        handlers : Mapping[type[sp.Basic], Handler] | None, default None
+            For SymPy function classes the package does not know (see :meth:`Graph.from_sympy`).
+
+        Returns
+        -------
+        System
+            The system, recorded on a graph of its own.
+        """
         g = Graph()
 
         def rec(e: Expression) -> int:
@@ -151,23 +175,47 @@ class System:
 
     @property
     def n_states(self) -> int:
+        """Number of states."""
         return len(self.states)
 
     def guards(self) -> list[int]:
-        """The events' guards, as steps."""
+        """The events' guards, as steps.
+
+        Returns
+        -------
+        list[int]
+            One step per event.
+        """
         return [_id(self.graph, e.guard) for e in self.events]
 
     def resets(self, k: int) -> list[int]:
-        """Event ``k``'s reset map, the identity when it has none."""
+        """Event ``k``'s reset map, the identity when it has none.
+
+        Parameters
+        ----------
+        k : int
+            The event's index.
+
+        Returns
+        -------
+        list[int]
+            One step per state.
+        """
         e = self.events[k]
         if e.reset is not None:
             return [_id(self.graph, r) for r in e.reset]
         return [self.graph.inputs[s] for s in self.states]
 
     def stm_pattern(self) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
-        """``(depends, reach)``, both ``n x n``: ``depends[i, k]`` when ``f_i`` involves
-        ``x_k``, and ``reach[i, j]`` when ``x_i`` can respond to its start ``x_j``, by the
-        flow or by an event's jump. ``Phi`` holds nothing outside ``reach``."""
+        """Which entries of the state transition matrix can be nonzero.
+
+        Returns
+        -------
+        tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]
+            ``(depends, reach)``, both ``n x n``: ``depends[i, k]`` when ``f_i`` involves ``x_k``, and ``reach[i, j]``
+            when ``x_i`` can respond to its start ``x_j``, by the flow or by an event's jump. ``Phi`` holds nothing
+            outside ``reach``.
+        """
         g, n = self.graph, self.n_states
         depends = g.structure(self.rates, self.states)
         edges = depends | np.eye(n, dtype=bool)
@@ -196,6 +244,21 @@ class System:
 
     def compile(self, *, cache_dir: str | Path | None = None, force: bool = False,
                 verbose: bool = False) -> "Kernels":
-        """Generate, compile (or load from the cache) and return the :class:`Kernels`."""
+        """Generate, compile (or load from the cache) and return the :class:`Kernels`.
+
+        Parameters
+        ----------
+        cache_dir : str | Path | None, default None
+            Where to keep the build; by default the user's cache.
+        force : bool, default False
+            Compile even if the cache has this build.
+        verbose : bool, default False
+            Let the compiler's output through.
+
+        Returns
+        -------
+        Kernels
+            The loaded kernels.
+        """
         from hybrid_variational_compiler.build import build
         return build(self, cache_dir=cache_dir, force=force, verbose=verbose)

@@ -22,7 +22,8 @@ from typing import TypeAlias, cast
 import sympy as sp
 from sympy.printing.codeprinter import CodePrinter
 
-from hybrid_variational_compiler.graph import Graph, UnaryOp, UnsupportedError
+from hybrid_variational_compiler.graph import Graph
+from hybrid_variational_compiler.program.operations import UnaryOp, UnsupportedError
 
 OUTLINED_PREFIX = "o_"   # the C local holding an outlined step's value
 
@@ -162,10 +163,27 @@ def _build(graph: Graph, e: sp.Basic, memo: Mapping[sp.Basic, int],
 
 def record(graph: Graph, expr: sp.Basic | float, symbols: Mapping[sp.Basic | str, int] | None = None,
            handlers: Mapping[type[sp.Basic], Handler] | None = None) -> int:
-    """Record ``expr`` on ``graph`` and return its step id (see :meth:`Graph.from_sympy`)."""
+    """Record a SymPy expression on a graph (see :meth:`Graph.from_sympy`).
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph to record on.
+    expr : sp.Basic | float
+        The expression.
+    symbols : Mapping[sp.Basic | str, int] | None, default None
+        Steps that stand for symbols. Any other symbol becomes the input of its name.
+    handlers : Mapping[type[sp.Basic], Handler] | None, default None
+        For SymPy function classes this module does not know, ``handler(graph, arg_ids) -> id``.
+
+    Returns
+    -------
+    int
+        The expression's step.
+    """
     memo: MutableMapping[sp.Basic, int]
     if symbols is None and handlers is None:
-        memo = graph._sympy
+        memo = graph.sympy.steps
     else:
         memo = {}
         for s, i in (symbols or {}).items():
@@ -197,7 +215,22 @@ def _default_symbols(graph: Graph) -> dict[str, sp.Basic]:
 
 
 def outlined(graph: Graph, i: int, symbols: Mapping[str, sp.Basic] | None = None) -> sp.Expr:
-    """A SymPy expression for step ``i``, written around it instead of out of it."""
+    """A SymPy expression for a step, written around it instead of out of it.
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph the step is on.
+    i : int
+        The step.
+    symbols : Mapping[str, sp.Basic] | None, default None
+        What stands for each input name; by default the symbols they were recorded from.
+
+    Returns
+    -------
+    sp.Expr
+        A number or a symbol where the step is one, else an :class:`Outlined` atom.
+    """
     names = _default_symbols(graph) if symbols is None else symbols
     step = graph.steps[i]
     if step[0] == "const":
@@ -207,9 +240,9 @@ def outlined(graph: Graph, i: int, symbols: Mapping[str, sp.Basic] | None = None
         return _expr(names[step[1]])
     if step[0] == "neg":
         return -outlined(graph, step[1], names)
-    cls = graph._outlined_class
+    cls = graph.sympy.outlined
     if cls is None:
-        cls = graph._outlined_class = type("Outlined", (Outlined,), {"graph": graph})
+        cls = graph.sympy.outlined = type("Outlined", (Outlined,), {"graph": graph})
     # SymPy annotates calling a Function class as returning the class: it returns an
     # expression, an instance of it.
     return cast(sp.Expr, cls(sp.Integer(i), *[names[n] for n in graph.input_names(i)]))
@@ -230,6 +263,18 @@ class Outlined(sp.Function):
     graph: Graph
 
     def fdiff(self, argindex: int = 1) -> sp.Expr:
+        """The derivative with respect to one argument, as SymPy's chain rule asks for it.
+
+        Parameters
+        ----------
+        argindex : int, default 1
+            The argument, counted from 1 (the step's own id); the step's inputs start at 2.
+
+        Returns
+        -------
+        sp.Expr
+            The derivative, itself outlined.
+        """
         step = _step_of(self)
         names = self.graph.input_names(step)
         # Whatever has been substituted for the inputs carries over to the
@@ -245,8 +290,24 @@ class Outlined(sp.Function):
 
 
 def written_out(graph: Graph, i: int, symbols: Mapping[str, sp.Basic] | None = None) -> sp.Expr:
-    """Step ``i`` as an ordinary SymPy expression (exponentially large for some graphs:
-    for checks on small ones)."""
+    """A step as an ordinary SymPy expression.
+
+    It is exponentially large for some graphs: use it for checks on small ones.
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph the step is on.
+    i : int
+        The step.
+    symbols : Mapping[str, sp.Basic] | None, default None
+        What stands for each input name; by default the symbols they were recorded from.
+
+    Returns
+    -------
+    sp.Expr
+        The expression.
+    """
     names = _default_symbols(graph) if symbols is None else symbols
     memo: dict[int, sp.Expr] = {}
 

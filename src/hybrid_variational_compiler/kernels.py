@@ -43,7 +43,18 @@ _TX: list[Param] = [("double", "t"), ("const double*", "x"), ("const double*", "
 
 
 def c_identifier(name: str | None) -> str:
-    """A C identifier derived from ``name``."""
+    """A C identifier derived from a name.
+
+    Parameters
+    ----------
+    name : str | None
+        Any text, or None for ``"system"``.
+
+    Returns
+    -------
+    str
+        The name with everything C does not allow replaced by underscores.
+    """
     ident = re.sub(r"\W", "_", name or "system")
     if not ident or ident[0].isdigit():
         ident = "s_" + ident
@@ -73,7 +84,21 @@ def _table(name: str, values: Sequence[int]) -> str:
 
 
 def generate(system: System, ident: str) -> tuple[str, str, str, dict[str, int]]:
-    """``(prefix, header, source, macros)``: the kernels of ``system`` as C."""
+    """The kernels of a system as C.
+
+    Parameters
+    ----------
+    system : System
+        The system to print.
+    ident : str
+        C identifier that makes the kernels' names unique.
+
+    Returns
+    -------
+    tuple[str, str, str, dict[str, int]]
+        ``(prefix, header, source, macros)``: the kernels' common prefix, the two files' text, and the sizes the wrapper
+        is compiled with.
+    """
     g = system.graph
     prefix = f"hvc_{ident}_"
     n_x, n_p, n_m, n_e = len(system.states), len(system.params), len(system.modes), len(system.events)

@@ -93,6 +93,7 @@ def transfer(degree: int) -> Transfer:
 
 
 def by_sympy(tr: Transfer) -> SympyRoute:
+    """Derive the costate system and its Jacobian with SymPy alone, timing each stage."""
     t0 = time.perf_counter()
     ham = 1 + sum(lm * e for lm, e in zip(tr.lam, tr.f, strict=True))
     ham_u = [sp.diff(ham, ui) for ui in tr.u]
@@ -111,6 +112,7 @@ def by_sympy(tr: Transfer) -> SympyRoute:
 
 
 def by_graph(tr: Transfer) -> GraphRoute:
+    """Derive the costate system and its Jacobian on a graph, timing each stage."""
     t0 = time.perf_counter()
     g = Graph()
     fx = [g.from_sympy(e) for e in tr.f]
@@ -128,6 +130,7 @@ def by_graph(tr: Transfer) -> GraphRoute:
 
 
 def compile_c(g: Graph, outs: Sequence[int], names: dict[str, str]) -> CBuild:
+    """Print the outputs as C and compile them, timing both; without a compiler only the printing is timed."""
     params = [("double", "t"), ("const double*", "z"), ("const double*", "p"), ("double*", "out")]
     t0 = time.perf_counter()
     source = "#include <math.h>\n\n" + cgen.function(
@@ -161,6 +164,7 @@ def random_points(tr: Transfer, n: int) -> list[dict[str, float]]:
 
 
 def time_propagation(tr: Transfer, route: GraphRoute, point: dict[str, float], degree: int) -> None:
+    """Compile the system and time its propagation, with and without the STM."""
     z = [*tr.x, *tr.lam]
     system = System(route.graph, [s.name for s in z], route.rates, params=[s.name for s in tr.params],
                     name=f"transfer_j{degree}")
@@ -179,6 +183,7 @@ def time_propagation(tr: Transfer, route: GraphRoute, point: dict[str, float], d
 
 
 def compare_with_sympy(tr: Transfer, route: GraphRoute, points: Sequence[dict[str, float]]) -> None:
+    """Time the SymPy route and log the largest difference between the two at some points."""
     ss = by_sympy(tr)
     logger.info("sympy:  system %.2f s, Jacobian %.2f s, cse %.2f s; %d operations after cse",
                 ss.t_system, ss.t_jacobian, ss.t_cse, ss.ops)
@@ -193,6 +198,7 @@ def compare_with_sympy(tr: Transfer, route: GraphRoute, points: Sequence[dict[st
 
 
 def main() -> None:
+    """Run the comparison from the command line."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--degree", type=int, default=2, help="highest zonal harmonic (1: two-body)")
