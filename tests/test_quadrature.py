@@ -22,6 +22,7 @@ CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
 
 
 def compile_function(tmp_path: Path, source: str, name: str = "f") -> Callable[[npt.ArrayLike, int], FloatArray]:
+    """Compile C source and return a Python callable ``(x, n_out) -> outputs`` for one of its functions."""
     assert CC is not None
     c = tmp_path / f"{name}.c"
     so = tmp_path / f"{name}.so"
@@ -49,6 +50,7 @@ def mean_square() -> tuple[Graph, Node]:
 
 
 def test_a_periodic_mean_and_its_derivatives() -> None:
+    """A periodic mean and its derivatives match the closed form."""
     g, m = mean_square()
     vals = {"a": 0.7, "b": -1.3, "c": 0.4}
     assert g.evaluate([m.id], vals)[0] == pytest.approx(0.7 ** 2 / 2 + 1.3 ** 2 / 2 + 0.4 ** 2, rel=1e-14)
@@ -105,6 +107,7 @@ def _brute(a: float, b: float, c: float) -> float:
 
 
 def test_nested_quadratures() -> None:
+    """A quadrature inside another matches a brute-force sum, derivatives included."""
     g, mean = nested()
     vals = {"a": 1.3, "b": -0.4, "c": 0.8}
     assert g.evaluate([mean.id], vals)[0] == pytest.approx(_brute(1.3, -0.4, 0.8), rel=1e-14)
@@ -116,6 +119,7 @@ def test_nested_quadratures() -> None:
 
 
 def test_substitution_reaches_into_the_body_and_the_bound_input_is_kept() -> None:
+    """Free inputs of the body can be replaced; the bound one cannot."""
     g, m = mean_square()
     r = g.var("r")
     (sub,) = g.substitute([m.id], {"c": (r * r).id})
@@ -130,6 +134,7 @@ def test_substitution_reaches_into_the_body_and_the_bound_input_is_kept() -> Non
 
 
 def test_sympy_in_and_out() -> None:
+    """A quadrature writes out to SymPy and differentiates there as an outlined step."""
     g, m = mean_square()
     written = g.to_sympy(m.id)
     a, b, c = sp.symbols("a b c")
@@ -162,6 +167,7 @@ def a_program() -> tuple[Graph, list[int]]:
 @pytest.mark.skipif(CC is None, reason="no C compiler")
 @pytest.mark.parametrize("chunk", [cgen.CHUNK, 4])
 def test_c_loops_match_the_graph(tmp_path: Path, chunk: int) -> None:
+    """The printed loops compute what the graph evaluates to, whole or split into helpers."""
     g, outs = a_program()
     names = {"a": "x[0]", "b": "x[1]", "c": "x[2]"}
     params = [("const double*", "x"), ("double*", "out")]
@@ -180,6 +186,7 @@ def test_c_loops_match_the_graph(tmp_path: Path, chunk: int) -> None:
 
 @pytest.mark.skipif(CC is None, reason="no C compiler")
 def test_c_nested_loops(tmp_path: Path) -> None:
+    """Nested quadratures print as nested loops with the same values."""
     g, mean = nested()
     outs = [mean.id, *g.gradient(mean.id, list("abc"))]
     names = {"a": "x[0]", "b": "x[1]", "c": "x[2]"}

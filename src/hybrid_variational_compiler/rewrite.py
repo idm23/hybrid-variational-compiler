@@ -36,7 +36,8 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 
 import numpy as np
 
-from hybrid_variational_compiler.graph import BINARY, UNARY, BinaryOp, Graph, UnaryOp
+from hybrid_variational_compiler.graph import Graph
+from hybrid_variational_compiler.program.operations import BINARY, UNARY, BinaryOp, UnaryOp
 
 if TYPE_CHECKING:
     from egglog import bindings
@@ -126,13 +127,25 @@ class RewriteSettings:
 
     def fingerprint(self) -> str:
         """Text that changes whenever the rewritten programs could: for build caches.
-        Empty where egglog is missing, as nothing is rewritten then."""
+        Empty where egglog is missing, as nothing is rewritten then.
+
+        Returns
+        -------
+        str
+            The text, for build caches to hash.
+        """
         if not available():
             return ""
         return f"{self!r} {COST!r} egglog {importlib.metadata.version('egglog')}"
 
     def program(self) -> str:
-        """The e-graph's declarations and rules, in egglog."""
+        """The e-graph's declarations and rules, in egglog.
+
+        Returns
+        -------
+        str
+            The program's text.
+        """
         return "\n".join([
             "(datatype Num)",
             "(constructor V (String) Num :cost 0)",
@@ -174,10 +187,12 @@ class Rewritten:
 
     @property
     def cost_before(self) -> int:
+        """Cost of the program the first pass was given."""
         return self.passes[0].cost_before
 
     @property
     def cost_after(self) -> int:
+        """Cost of the program the last pass found."""
         return self.passes[-1].cost_after
 
 
@@ -193,12 +208,31 @@ RewriteResult: TypeAlias = Rewritten | Unchanged
 
 
 def available() -> bool:
-    """Whether egglog is installed, so that graphs can be rewritten."""
+    """Whether egglog is installed, so that graphs can be rewritten.
+
+    Returns
+    -------
+    bool
+        False where the optional dependency is missing.
+    """
     return importlib.util.find_spec("egglog") is not None
 
 
 def cost(graph: Graph, outputs: Iterable[int]) -> int:
-    """The cost (:data:`COST`) of the steps ``outputs`` need, each counted once."""
+    """The cost (:data:`COST`) of the steps ``outputs`` need, each counted once.
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph the outputs are on.
+    outputs : Iterable[int]
+        Steps to price.
+
+    Returns
+    -------
+    int
+        The total cost.
+    """
     return sum(COST.get(graph.steps[k][0], 0) for k in graph.reachable(outputs))
 
 
@@ -228,7 +262,22 @@ class Rewriter:
 
 
 def rewrite(graph: Graph, outputs: Iterable[int], settings: RewriteSettings) -> RewriteResult:
-    """``outputs`` of ``graph`` computed by a cheaper graph, or why not."""
+    """Look for a cheaper program for the outputs.
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph the outputs are on.
+    outputs : Iterable[int]
+        Steps to compute.
+    settings : RewriteSettings
+        Rules, limits and number of passes.
+
+    Returns
+    -------
+    RewriteResult
+        A new graph that computes the outputs, or why there is none.
+    """
     wanted = sorted({int(o) for o in outputs})
     ops = [o for o in wanted if graph.steps[o][0] not in ("input", "const")]
     if not available():
@@ -268,6 +317,18 @@ def share_reciprocals(graph: Graph, outputs: Sequence[int]) -> tuple[Graph, list
     Extraction from an e-graph cannot find this: it prices each output's program as
     if nothing were shared, so ``a (1 / d)`` costs a division and a product, more
     than ``a / d``, however many outputs divide by ``d``.
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph the outputs are on.
+    outputs : Sequence[int]
+        Steps to compute.
+
+    Returns
+    -------
+    tuple[Graph, list[int]]
+        The new graph and the outputs' steps on it.
     """
     order = graph.reachable(outputs)
     divisions: dict[int, int] = {}

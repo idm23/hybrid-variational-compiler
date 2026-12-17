@@ -119,36 +119,128 @@ class KernelModule(Protocol):
     Dynamics: Callable[..., OdeSystem]
 
     def rhs(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
-            mode: npt.ArrayLike | None = None) -> FloatArray: ...
+            mode: npt.ArrayLike | None = None) -> FloatArray:
+        """The rates ``f(t, x, p)``, shape ``(NX,)``."""
+        ...
+
     def jacobian(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
-                 mode: npt.ArrayLike | None = None) -> FloatArray: ...
+                 mode: npt.ArrayLike | None = None) -> FloatArray:
+        """``df/dx``, shape ``(NX, NX)``."""
+        ...
+
     def dfdp(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
-             mode: npt.ArrayLike | None = None) -> FloatArray: ...
+             mode: npt.ArrayLike | None = None) -> FloatArray:
+        """``df/dp``, shape ``(NX, NP)``."""
+        ...
+
     def dfdt(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
-             mode: npt.ArrayLike | None = None) -> FloatArray: ...
+             mode: npt.ArrayLike | None = None) -> FloatArray:
+        """``df/dt`` with the states held fixed, shape ``(NX,)``."""
+        ...
+
     def vjp(self, t: float, x: npt.ArrayLike, w: npt.ArrayLike, params: npt.ArrayLike | None = None,
-            mode: npt.ArrayLike | None = None) -> tuple[FloatArray, FloatArray]: ...
+            mode: npt.ArrayLike | None = None) -> tuple[FloatArray, FloatArray]:
+        """The cotangent ``w`` through the rates, ``(w^T df/dx, w^T df/dp)``, from one reverse pass."""
+        ...
+
     def jvp(self, t: float, x: npt.ArrayLike, v: npt.ArrayLike, params: npt.ArrayLike | None = None,
-            mode: npt.ArrayLike | None = None) -> FloatArray: ...
+            mode: npt.ArrayLike | None = None) -> FloatArray:
+        """The tangent ``v`` through the rates, ``df/dx v``, from one forward pass."""
+        ...
+
     def guards(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
-               mode: npt.ArrayLike | None = None) -> FloatArray: ...
+               mode: npt.ArrayLike | None = None) -> FloatArray:
+        """Every event's guard, shape ``(NE,)``."""
+        ...
+
     def guard_gradient(self, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
-                       mode: npt.ArrayLike | None = None) -> tuple[FloatArray, FloatArray, FloatArray]: ...
+                       mode: npt.ArrayLike | None = None) -> tuple[FloatArray, FloatArray, FloatArray]:
+        """``(dg/dt, dg/dx, dg/dp)``, shapes ``(NE,)``, ``(NE, NX)`` and ``(NE, NP)``."""
+        ...
+
     def reset(self, k: int, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
-              mode: npt.ArrayLike | None = None) -> FloatArray: ...
+              mode: npt.ArrayLike | None = None) -> FloatArray:
+        """The state after event ``k``, from the state before it."""
+        ...
+
     def reset_jacobian(self, k: int, t: float, x: npt.ArrayLike, params: npt.ArrayLike | None = None,
-                       mode: npt.ArrayLike | None = None) -> tuple[FloatArray, FloatArray, FloatArray]: ...
-    def phi_indices(self) -> npt.NDArray[np.intp]: ...
+                       mode: npt.ArrayLike | None = None) -> tuple[FloatArray, FloatArray, FloatArray]:
+        """``(dR/dx, dR/dt, dR/dp)`` of event ``k``'s reset, shapes ``(NX, NX)``, ``(NX,)`` and ``(NX, NP)``."""
+        ...
+
+    def phi_indices(self) -> npt.NDArray[np.intp]:
+        """Where the entries of a possibly sparse ``Phi`` sit in the full ``NX x NX``, row-major."""
+        ...
+
     def propagate(self, t0: float, x0: npt.ArrayLike, t1: float, params: npt.ArrayLike | None = None,
                   mode: npt.ArrayLike | None = None, *, stm: bool = False, sensitivities: bool = False,
                   method: str = "DOP853", rtol: float = 1e-10, atol: float = 1e-12,
                   stm_rtol: float | None = None, stm_atol: float | None = None, max_events: int = 10000,
                   first_step: float | None = None, max_step: float | None = None,
                   event_detection: str = "endpoints", n_interior: int = 4,
-                  step_to_event: bool = False) -> PropagationResult: ...
+                  step_to_event: bool = False) -> PropagationResult:
+        """Integrate from ``(t0, x0)`` towards ``t1`` in one GIL-free FNI hybrid integration.
+
+        Events reset the state, set mode flags and, with ``stm`` or ``sensitivities``, jump the
+        state transition matrix ``Phi = dx(t)/dx0`` and the parameter sensitivities
+        ``Psi = dx(t)/dp`` by the saltation matrix.
+
+        Parameters
+        ----------
+        t0 : float
+            Initial time.
+        x0 : npt.ArrayLike
+            Initial state.
+        t1 : float
+            Final time.
+        params : npt.ArrayLike | None, default None
+            Parameters, in the system's order.
+        mode : npt.ArrayLike | None, default None
+            Initial mode flags.
+        stm : bool, default False
+            Also integrate ``Phi``.
+        sensitivities : bool, default False
+            Also integrate ``Phi`` and ``Psi``.
+        method : str, default 'DOP853'
+            FNI's name for the Runge-Kutta method.
+        rtol : float, default 1e-10
+            Relative tolerance of the state.
+        atol : float, default 1e-12
+            Absolute tolerance of the state.
+        stm_rtol : float | None, default None
+            Relative tolerance of ``Phi`` and ``Psi``; by default the state's.
+        stm_atol : float | None, default None
+            Absolute tolerance of ``Phi`` and ``Psi``; by default the state's.
+        max_events : int, default 10000
+            Most events to allow.
+        first_step : float | None, default None
+            First step to try; by default the integrator chooses.
+        max_step : float | None, default None
+            Longest step allowed; by default there is no limit.
+        event_detection : str, default 'endpoints'
+            ``"endpoints"`` looks for guard crossings between a step's ends; ``"interior"`` also inside it, so that a
+            pair of crossings within one step is found.
+        n_interior : int, default 4
+            Points inside each step that ``"interior"`` checks.
+        step_to_event : bool, default False
+            Reach an event by stepping to it, not on the step's interpolant: for guards where the rates have a kink.
+
+        Returns
+        -------
+        PropagationResult
+            A success with the final state and its events, or a failure with the state reached and the reason.
+        """
+        ...
 
 
 def cache_root() -> Path:
+    """Where compiled kernels are cached, as the module docstring describes.
+
+    Returns
+    -------
+    Path
+        The directory, which may not exist yet.
+    """
     env = os.environ.get("HYBRID_VARIATIONAL_COMPILER_CACHE")
     if env:
         return Path(env)
@@ -221,7 +313,24 @@ def _load(mod: str, path: Path) -> ModuleType:
 
 def build(system: System, *, cache_dir: str | Path | None = None, force: bool = False,
           verbose: bool = False) -> "Kernels":
-    """Generate, compile (or load from the cache) and return the kernels of ``system``."""
+    """Generate, compile (or load from the cache) and return the kernels of ``system``.
+
+    Parameters
+    ----------
+    system : System
+        The system to compile.
+    cache_dir : str | Path | None, default None
+        Where to keep the build; by default :func:`cache_root`.
+    force : bool, default False
+        Compile even if the cache has this build.
+    verbose : bool, default False
+        Let the compiler's output through.
+
+    Returns
+    -------
+    Kernels
+        The loaded kernels.
+    """
     ident = c_identifier(system.name)
     prefix, header, source, macros = generate(system, ident)
     probe = "hvc_" + ident
@@ -299,7 +408,18 @@ class Kernels:
         return f"<Kernels {self.module.__name__} at {self.path}>"
 
     def write_c(self, directory: str | Path) -> tuple[Path, Path]:
-        """Write the plain-C kernels (``<prefix>kernels.h`` / ``.c``) to ``directory``."""
+        """Write the plain-C kernels (``<prefix>kernels.h`` / ``.c``) to ``directory``.
+
+        Parameters
+        ----------
+        directory : str | Path
+            Where to write; made if it does not exist.
+
+        Returns
+        -------
+        tuple[Path, Path]
+            Paths of the header and of the source.
+        """
         out = Path(directory)
         out.mkdir(parents=True, exist_ok=True)
         stem = self.prefix + "kernels"

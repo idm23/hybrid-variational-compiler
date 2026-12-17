@@ -25,6 +25,7 @@ class Stop(IntEnum):
 
     @property
     def message(self) -> str:
+        """What ended the integration, in words."""
         return _STOP_MESSAGES[self]
 
 
@@ -43,6 +44,7 @@ class FailureReason(IntEnum):
 
     @property
     def message(self) -> str:
+        """What went wrong, in words."""
         return _FAILURE_MESSAGES[self]
 
 
@@ -89,6 +91,7 @@ class PropagationSuccess:
 
     @property
     def message(self) -> str:
+        """What ended the integration, in words."""
         return self.stop.message
 
 
@@ -106,6 +109,7 @@ class PropagationFailure:
 
     @property
     def message(self) -> str:
+        """What went wrong, in words."""
         return self.reason.message
 
 

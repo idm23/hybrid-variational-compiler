@@ -35,6 +35,7 @@ def at(expr: sp.Basic, p: dict[str, float]) -> float:
 
 @pytest.mark.parametrize("expr", EXPRS, ids=[str(i) for i in range(len(EXPRS))])
 def test_recorded_expressions_evaluate_as_sympy(expr: sp.Expr) -> None:
+    """Each recorded expression evaluates as SymPy evaluates it."""
     g = Graph()
     i = g.from_sympy(expr)
     for p in POINTS:
@@ -44,6 +45,7 @@ def test_recorded_expressions_evaluate_as_sympy(expr: sp.Expr) -> None:
 
 @pytest.mark.parametrize("expr", EXPRS[:7], ids=[str(i) for i in range(7)])
 def test_derivatives_agree_with_sympy(expr: sp.Expr) -> None:
+    """Each derivative on the graph matches SymPy's own."""
     g = Graph()
     i = g.from_sympy(expr)
     for s in (x, y, z):
@@ -55,6 +57,7 @@ def test_derivatives_agree_with_sympy(expr: sp.Expr) -> None:
 
 
 def test_shared_subexpressions_are_recorded_once() -> None:
+    """A subexpression already on the graph adds no steps."""
     g = Graph()
     e = sp.sin(x * y)
     a = g.from_sympy(e + x)
@@ -65,6 +68,7 @@ def test_shared_subexpressions_are_recorded_once() -> None:
 
 
 def test_symbols_and_handlers() -> None:
+    """Symbols can be mapped to other inputs, and unknown functions given a handler."""
     g = Graph()
     zi = g.input("z[0]")
     i = g.from_sympy(x * y, symbols={x: zi})
@@ -77,11 +81,13 @@ def test_symbols_and_handlers() -> None:
 @pytest.mark.parametrize("expr", [sp.floor(x), sp.I * x,
                                   sp.Piecewise((x, sp.Eq(x, y)), (y, True))])
 def test_unsupported_expressions_raise(expr: sp.Expr) -> None:
+    """An expression a graph cannot record raises instead of being approximated."""
     with pytest.raises(UnsupportedError):
         Graph().from_sympy(expr)
 
 
 def test_outlined_steps_differentiate_and_substitute_in_sympy() -> None:
+    """An outlined step behaves as its expression under SymPy's diff and subs."""
     g = Graph()
     i = g.from_sympy(sp.sin(x * y) * sp.exp(z))
     o = g.outlined(i)
@@ -103,12 +109,14 @@ def test_outlined_steps_differentiate_and_substitute_in_sympy() -> None:
 
 
 def test_outlined_prints_as_its_c_local() -> None:
+    """An outlined step prints in C as the local variable that holds it."""
     g = Graph()
     o = g.outlined(g.from_sympy(sp.sin(x) * y))
     assert sp.ccode(o + 1).startswith("o_")
 
 
 def test_written_out_round_trips() -> None:
+    """Writing a step out and evaluating it in SymPy gives the original values."""
     for expr in EXPRS:
         g = Graph()
         i = g.from_sympy(expr)

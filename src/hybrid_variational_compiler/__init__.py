@@ -20,12 +20,10 @@ values and gradients, and the STM's jumps at events, which
 
 from importlib.metadata import version as _version
 
-from hybrid_variational_compiler.graph import (
+from hybrid_variational_compiler.graph import Graph
+from hybrid_variational_compiler.program.nodes import (
     Extern,
-    Graph,
     Node,
-    Unsupported,
-    UnsupportedError,
     acos,
     asin,
     atan,
@@ -33,11 +31,9 @@ from hybrid_variational_compiler.graph import (
     cos,
     cosh,
     exp,
-    gauss_legendre,
     log,
     maximum,
     minimum,
-    periodic_nodes,
     quadrature,
     sin,
     sinh,
@@ -46,6 +42,8 @@ from hybrid_variational_compiler.graph import (
     tanh,
     where,
 )
+from hybrid_variational_compiler.program.operations import Unsupported, UnsupportedError
+from hybrid_variational_compiler.program.quadrature_rules import gauss_legendre, periodic_nodes
 from hybrid_variational_compiler.symbolic import Outlined
 from hybrid_variational_compiler.system import Event, ModeFlag, System
 

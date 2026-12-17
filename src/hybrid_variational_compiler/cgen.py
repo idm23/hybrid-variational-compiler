@@ -21,7 +21,8 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
-from hybrid_variational_compiler.graph import Graph, operands
+from hybrid_variational_compiler.graph import Graph
+from hybrid_variational_compiler.program.steps import operands, quadrature_step
 
 if TYPE_CHECKING:
     from hybrid_variational_compiler.rewrite import Rewriter
@@ -43,7 +44,18 @@ Namer: TypeAlias = Callable[[int], str]
 
 
 def literal(value: float) -> str:
-    """A double as C text."""
+    """A double as C text.
+
+    Parameters
+    ----------
+    value : float
+        The number, which may be infinite or NaN.
+
+    Returns
+    -------
+    str
+        A C expression that reads back as the same double.
+    """
     if math.isnan(value):
         return "NAN"
     if math.isinf(value):
@@ -53,7 +65,22 @@ def literal(value: float) -> str:
 
 
 def operand(graph: Graph, i: int, names: Mapping[str, str]) -> str:
-    """The C text of step ``i`` as an operand: a constant, an input, or its local ``s<i>``."""
+    """The C text of step ``i`` as an operand: a constant, an input, or its local ``s<i>``.
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph the step is on.
+    i : int
+        The step.
+    names : Mapping[str, str]
+        C text for each input name.
+
+    Returns
+    -------
+    str
+        The C text.
+    """
     step = graph.steps[i]
     if step[0] == "const":
         return literal(step[1])
@@ -63,7 +90,27 @@ def operand(graph: Graph, i: int, names: Mapping[str, str]) -> str:
 
 
 def statement(graph: Graph, k: int, name: Namer) -> str:
-    """The C expression computing step ``k``, its operands named by ``name(id)``."""
+    """The C expression computing step ``k``, its operands named by ``name(id)``.
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph the step is on.
+    k : int
+        The step, an operation.
+    name : Namer
+        Gives the C text of an operand.
+
+    Returns
+    -------
+    str
+        The C expression, with no trailing semicolon.
+
+    Raises
+    ------
+    ValueError
+        If step ``k`` is an input, a constant or a quadrature.
+    """
     step = graph.steps[k]
     if step[0] == "input" or step[0] == "const":
         raise ValueError(f"step {k} is an input or a constant, not an operation")
@@ -110,7 +157,7 @@ def _units(graph: Graph, steps: Sequence[int], active: int) -> list[Unit]:
     grouped: dict[tuple[int, tuple[float, ...], tuple[float, ...], int], list[int]] = {}
     bodies: dict[int, int] = {}
     for k in quads:
-        _, v, nodes, weights, body = graph._quad_step(k)
+        _, v, nodes, weights, body = quadrature_step(graph, k)
         grouped.setdefault((v, nodes, weights, depth[k]), []).append(k)
         bodies[k] = body
     level_set, step_set = set(level), set(steps)
@@ -213,7 +260,7 @@ def _emit(graph: Graph, unit: Unit, name: Namer, assign: Callable[[int, str], st
     for sub in _units(graph, inner, active):
         lines += _emit(graph, sub, local, _local_assign, _local_sum, inside, active, looped)
     for m in members:
-        lines.append(f"{inside}{sums[m]} += qw{u}[i{u}] * {local(graph._quad_step(m)[4])};")
+        lines.append(f"{inside}{sums[m]} += qw{u}[i{u}] * {local(quadrature_step(graph, m)[4])};")
     lines.append(f"{indent}}}")
     return lines
 
@@ -221,15 +268,32 @@ def _emit(graph: Graph, unit: Unit, name: Namer, assign: Callable[[int, str], st
 def block(graph: Graph, outputs: Iterable[int], names: Mapping[str, str], prefix: str,
           params: Sequence[Param], chunk: int = CHUNK,
           rewriter: "Rewriter | None" = None) -> tuple[list[str], list[str], Namer]:
-    """C for ``outputs``: ``(helpers, lines, operand)``.
+    """C for ``outputs``, split into helper functions when it is long.
 
-    ``lines`` go in the calling function and define what ``operand(step)`` names.
-    ``names`` maps input names to C text over the calling function's parameters
-    ``params``, a list of ``(c_type, name)``, which helpers receive too.
-    ``prefix`` makes the helpers' names unique. With a ``rewriter``
-    (:class:`~hybrid_variational_compiler.rewrite.Rewriter`), the C computes the
-    outputs by the cheaper program it finds, if it finds one; ``operand`` still takes
-    the outputs' steps in ``graph``.
+    The lines go in the calling function and define what the returned ``operand`` names.
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph the outputs are on.
+    outputs : Iterable[int]
+        Steps to compute.
+    names : Mapping[str, str]
+        C text for each input name, over the calling function's parameters.
+    prefix : str
+        Makes the helpers' names unique.
+    params : Sequence[Param]
+        The calling function's parameters as ``(c_type, name)``, which helpers receive too.
+    chunk : int, default CHUNK
+        Most statements one function may hold.
+    rewriter : Rewriter | None, default None
+        If given, the C computes the outputs by the cheaper program it finds, if it finds one.
+
+    Returns
+    -------
+    tuple[list[str], list[str], Namer]
+        The helper functions, the lines, and the function naming an output's C text. That function takes steps of
+        ``graph`` even when the program was rewritten.
     """
     wanted = {int(o) for o in outputs}
     if rewriter is not None:
@@ -309,10 +373,33 @@ def _block(graph: Graph, wanted: set[int], names: Mapping[str, str], prefix: str
 def function(graph: Graph, name: str, params: Sequence[Param], names: Mapping[str, str],
              outputs: Sequence[tuple[str, int]], *, chunk: int = CHUNK, returns: str = "int",
              static: bool = False, rewriter: "Rewriter | None" = None) -> str:
-    """A C function ``name(params)`` assigning each ``(lvalue, step)`` of ``outputs``.
+    """A C function ``name(params)`` assigning each output. It returns 0.
 
-    ``params`` is a list of ``(c_type, name)`` and ``names`` maps the graph's
-    input names to C text over them (``{"x": "y[0]"}``). It returns 0.
+    Parameters
+    ----------
+    graph : Graph
+        The graph the outputs are on.
+    name : str
+        The function's name.
+    params : Sequence[Param]
+        Its parameters as ``(c_type, name)``.
+    names : Mapping[str, str]
+        C text for each input name, over the parameters (``{"x": "y[0]"}``).
+    outputs : Sequence[tuple[str, int]]
+        What to assign, as ``(lvalue, step)``.
+    chunk : int, default CHUNK
+        Most statements one function may hold.
+    returns : str, default 'int'
+        The function's return type.
+    static : bool, default False
+        Whether the function is private to its file.
+    rewriter : Rewriter | None, default None
+        If given, looks for a cheaper program for the outputs first.
+
+    Returns
+    -------
+    str
+        The function's C text, after any helpers it calls.
     """
     helpers, lines, local = block(graph, [s for _, s in outputs], names, f"{name}_h", params, chunk, rewriter)
     head = ("static " if static else "") + f"{returns} {name}(" + ", ".join(
@@ -326,8 +413,20 @@ def function(graph: Graph, name: str, params: Sequence[Param], names: Mapping[st
 
 
 def extern_sources(graph: Graph, outputs: Iterable[int]) -> list[str]:
-    """The C definitions of the externs ``outputs`` call, each once, in a stable order:
-    the C they share first (each text once), then their own."""
+    """The C definitions of the externs that outputs call, each once, in a stable order.
+
+    Parameters
+    ----------
+    graph : Graph
+        The graph the outputs are on.
+    outputs : Iterable[int]
+        Steps whose externs are wanted.
+
+    Returns
+    -------
+    list[str]
+        The C the externs share first (each text once), then their own.
+    """
     seen: set[str] = set()
     shared: list[str] = []
     own: list[str] = []

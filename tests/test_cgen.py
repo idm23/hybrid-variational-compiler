@@ -28,6 +28,7 @@ HYPOT3 = Extern(
 
 
 def compile_function(tmp_path: Path, source: str, name: str = "f") -> Callable[[npt.ArrayLike, int], FloatArray]:
+    """Compile C source and return a Python callable ``(x, n_out) -> outputs`` for one of its functions."""
     assert CC is not None
     c = tmp_path / f"{name}.c"
     so = tmp_path / f"{name}.so"
@@ -48,6 +49,7 @@ def compile_function(tmp_path: Path, source: str, name: str = "f") -> Callable[[
 
 
 def a_program() -> tuple[Graph, list[int]]:
+    """A graph that uses every operation, and the steps of its outputs."""
     g = Graph()
     x = g.vars("a b c")
     a, b, c = x
@@ -64,6 +66,7 @@ def a_program() -> tuple[Graph, list[int]]:
 
 @pytest.mark.parametrize("chunk", [cgen.CHUNK, 3])
 def test_c_matches_the_graph(tmp_path: Path, chunk: int) -> None:
+    """The printed C computes what the graph evaluates to, in one function or split into helpers."""
     g, outs = a_program()
     names = {"a": "x[0]", "b": "x[1]", "c": "x[2]"}
     params = [("const double*", "x"), ("double*", "out")]
@@ -80,6 +83,7 @@ def test_c_matches_the_graph(tmp_path: Path, chunk: int) -> None:
 
 
 def test_literals() -> None:
+    """Constants print as C doubles, the infinite and undefined ones included."""
     assert cgen.literal(1.5) == "1.5"
     assert cgen.literal(-2.0) == "(-2.0)"
     assert cgen.literal(math.inf) == "HUGE_VAL" and cgen.literal(-math.inf) == "(-HUGE_VAL)"
@@ -87,6 +91,7 @@ def test_literals() -> None:
 
 
 def test_extern_sources_are_emitted_once() -> None:
+    """An extern that several steps call is defined once."""
     g, outs = a_program()
     assert cgen.extern_sources(g, outs) == [HYPOT3.c_source]
 
@@ -110,6 +115,7 @@ def test_shared_c_is_emitted_once_before_the_externs(tmp_path: Path) -> None:
 @pytest.mark.skipif(not available(), reason="egglog is not installed (Python 3.12 or later)")
 def test_rewritten_c_matches_the_graph(tmp_path: Path) -> None:
 
+    """C printed through a rewriter still computes the original outputs."""
     g = Graph()
     a, b, c = g.vars("a b c")
     outs = [(a * b + a * c).id, (hvc.sin(a) * b - hvc.sin(a) * c).id,
